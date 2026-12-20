@@ -1,0 +1,211 @@
+# Azalyst Alpha X
+
+**A read-only market scanner for 15-minute failed breakouts.** Alpha X monitors 41 instruments, checks the higher timeframes and can send an annotated chart to Discord when a setup survives the filters. Every watch is for manual review. The scanner has no order placement or management functions.
+
+[Quick start](#quick-start) · [Signal walkthrough](#how-a-watch-works) · [Rule selection](#why-these-rules) · [Source library](#source-library) · [Deployment](#oracle-linux-and-discord) · [QA report](qa_report.md)
+
+| Coverage | Runtime | Research library |
+| --- | --- | --- |
+| 28 FX pairs, 2 metals, 2 energies, 7 indices, 2 crypto pairs | 1 setup, 10 reviewed components, 4 timeframes | 574 records from 12 sources in 14 JSON files |
+
+> **Read the feed label first.** `YAHOO REFERENCE` identifies indicative prices that may be delayed. For example, the gold chart uses `GC=F` futures as a proxy for XAUUSD. Confirm the instrument, price, news and account limits independently. A watch can appear with unknown account or news status.
+
+## Quick start
+
+Use Python 3.12. Chart rendering uses Segoe UI on Windows or DejaVu Sans on Linux. On Ubuntu, install `python3.12-venv` and `fonts-dejavu-core` if missing.
+
+```sh
+git clone https://github.com/gitdhirajs/azalyst-alpha-x.git
+cd azalyst-alpha-x
+python -m venv .venv
+```
+
+Activate with `source .venv/bin/activate` on Linux or `.\.venv\Scripts\Activate.ps1` in PowerShell. Use `python3.12` for the initial command if Linux has no `python` alias.
+
+```sh
+python -m pip install -r requirements.txt
+python -m pytest -q
+python run_scanner.py AUDCAD XAUUSD --reference --preview
+```
+
+The tests run offline. The preview needs network access for quotes and the calendar. Open `output/last.json` for the per-symbol report and `output/XAUUSD_M15_card.png` for the chart if data loaded. Preview also renders quiet and historical bars. The commands above send nothing to Discord.
+
+| Task | Command |
+| --- | --- |
+| Dry-run the entire [watchlist](instruments.json) | `python run_scanner.py --reference` |
+| Try the local MT5 terminal first | `python run_scanner.py EURUSD --preview` |
+| Supply a local event calendar | `python run_scanner.py --reference --calendar private/events.json` |
+| Write to a separate output directory | `python run_scanner.py --reference --out output/trial` |
+| Show every option | `python run_scanner.py --help` |
+
+Only `--send` enables delivery. Combining it with `--preview` **can still publish qualifying watches**. Keep it off during testing.
+
+## How a watch works
+
+```mermaid
+flowchart TD
+  A[Completed M15 candles] --> B{Fresh failed break?}
+  B -->|No| C[Record status locally]
+  B -->|Yes| D{H1 and H4 permit direction?}
+  D -->|No| C
+  D -->|Yes| E{Valid frames, no spike or news lock?}
+  E -->|No| C
+  E -->|Yes| F[Add chart context and account checks]
+  F --> G[Render watch card]
+  G --> H{Send enabled and key new?}
+  H -->|Yes| I[Post to Discord and store receipt]
+  H -->|No| C
+```
+
+**A worked example from the [synthetic test](tests/test_alpha.py)**
+
+1. A confirmed swing low lies at 1.0980. Price trades down to 1.0970 and closes back above the level at 1.1010. This is a possible long failure test. A close exactly at 1.0980 fails the test.
+2. The scanner also accepts a break that closes outside and returns inside on the following bar. It rebuilds the level from information available before the break. An opposing signal on the same decision bar cancels both directions.
+3. Green on H1 and blue on H4 permit the long watch. Red on either timeframe vetoes it. A short watch reverses the color test. Blue is neutral.
+4. If the remaining checks pass, the card marks the reversal close, a reference stop beyond the furthest excursion and a gross target twice the distance from close to stop. The setup can appear without a lot size.
+
+The 120-bar search, 0.10 × ATR(14) stop buffer and 2R target are project settings in [scanner.py](scanner.py). The chart displays the latest 70 completed M15 candles, EMA20, nearby support and resistance, and H1, H4 and D1 context. A trend label and the Impulse veto measure different things.
+
+## Why these rules
+
+The selection starts with what the feed can measure, when the information becomes available, and what decision each calculation can make. **Only the Grimes failure test starts a watch.** A volatility badge cannot create a signal, and a sizing formula cannot override a veto. The selection has not been optimized for returns.
+
+| Decision | Reviewed component | How Alpha X uses it |
+| --- | --- | --- |
+| Locate a level | `GRIMES_CH01_R02` | Wait for a bar on each side of a strict swing high or low. Equal extremes do not qualify. |
+| Detect a failed break | `GRIMES_CH06_R01` | Check for a return across a previously unbroken swing on the same or next M15 close. |
+| Veto a direction | `ELDER_CH40_R01` | Compare EMA and MACD histogram slopes on H1 and H4. Either timeframe can block the watch. |
+| Label quiet conditions | `ELDER_CH41_R02` | Use the RMS distance from EMA21. The bottom tenth of the last 40 readings is a local threshold. |
+| Label daily contraction | `RASCHKE_CH19_R01` | Require an inside day **and** a range strictly smaller than the previous three. |
+| Label a volatility squeeze | `RASCHKE_CH20_R01` | Require an inside day **or** a four-day narrow range, plus six-day log-return volatility below half the 100-day figure. |
+| Limit loss at the stop | `THARP_CH12_R04` | Divide the available cash risk budget by estimated loss per lot, including modeled costs. |
+| Limit volatility exposure | `CARVER_M01_R01`, `CARVER_M05_R01`, `CARVER_M05_R02` | Estimate daily volatility from close changes, convert the annual budget to a daily amount and use contract value to calculate a second ceiling. |
+
+Both size ceilings must allow the broker minimum. The only candidate size is that minimum. A passing setup with an unavailable account snapshot stays visible for review without a size.
+
+[Runtime scopes](audit/scopes.json) record the exact boundaries and citations. [Conflict decisions](audit/conflicts.json) explain why the project keeps incompatible stop, sizing, indicator and time-base conventions separate. The Python modules implement the logic. Editing a JSON description cannot activate an additional strategy.
+
+## Source library
+
+The [original rule summaries](rules/raw/) preserve the inputs to the audit. The [normalized master](master_rules.json) adds corrections, applicability tags and citations. Brooks and Aronson each have two input files. The repository contains structured records only for the source material. Books, page images, full-text extracts and the local evidence viewer are excluded.
+
+| ID | Author and source | Records | Role |
+| --- | --- | ---: | --- |
+| [GRIMES](rules/raw/GRIMES.json) | Adam Grimes · *The Art and Science of Technical Analysis* | 40 | Swing structure and failed breaks |
+| [LIEN](rules/raw/LIEN.json) | Kathy Lien · *Day Trading and Swing Trading the Currency Market* | 19 | Research on FX sessions and macro events. Historical release patterns need separate validation. |
+| [VOLMAN](rules/raw/VOLMAN.json) | Bob Volman · *Forex Price Action Scalping* | 13 | Research only. M15 candles cannot reconstruct a 70-tick chart. |
+| [RASCHKE](rules/raw/RASCHKE.json) | Linda Bradford Raschke and Larry Connors · *Street Smarts* | 18 | Daily compression context |
+| [CONNORS](rules/raw/CONNORS.json) | Larry Connors and César Alvarez · *Short Term Trading Strategies That Work* | 12 | Equity studies. Results do not establish transfer to these instruments. |
+| BROOKS [1](rules/raw/BROOKS_part1.json) / [2](rules/raw/BROOKS_part2.json) | Al Brooks · *Trading Price Action Trends* | 152 | Discretionary patterns still need reproducible definitions. |
+| [THARP](rules/raw/THARP.json) | Van K. Tharp · *Trade Your Way to Financial Freedom* | 67 | Stop-based risk ceiling |
+| [ELDER](rules/raw/ELDER.json) | Alexander Elder · *The New Trading for a Living* | 60 | Impulse veto and channel context |
+| [DOUGLAS](rules/raw/DOUGLAS.json) | Mark Douglas · *Trading in the Zone* | 14 | Process and discipline. No automated stop management. |
+| ARONSON [1](rules/raw/ARONSON_part1.json) / [2](rules/raw/ARONSON_part2.json) | David Aronson · *Evidence-Based Technical Analysis* | 72 | Statistical evaluation and research controls |
+| [PARDO](rules/raw/PARDO.json) | Robert Pardo · *The Evaluation and Optimization of Trading Strategies* | 64 | Evaluation methods and worked examples |
+| [CARVER](rules/raw/CARVER.json) | Robert Carver · *Systematic Trading* and [pysystemtrade](https://github.com/robcarver17/pysystemtrade/tree/bbf5cf823e16be1cca27493a94099eb8cf33f6e7) | 43 | Volatility sizing, checked against code at revision `bbf5cf8` |
+
+**Reading a citation.** In `GRIMES_CH06_R01`, the prefix identifies the source, `CH06` is chapter 6 and `R01` is the first extracted rule in that chapter. The failure test refers to printed pages 150–153. Carver records use module IDs and code locations.
+
+**Reading-list context.** Unger Academy’s [systematic trading guide](https://ungeracademy.com/blog/guide-to-the-8-best-books-on-systematic-trading) features Carver and Douglas. Its [guide to building a trading method](https://ungeracademy.com/blog/the-best-trading-books-to-build-a-real-method-not-just-read-about-markets) also features Tharp and Pardo. Alpha X independently selected the combination, timeframes and parameters above. The reading lists establish no endorsement of this scanner or its performance.
+
+## Account and news checks
+
+[profile.json](profile.json) is an example configuration for a USD 5,000 two-step Swing evaluation. Its percentages are software inputs. Verify current terms and reset times with the account provider before relying on them.
+
+| Input | Example | Effect |
+| --- | --- | --- |
+| Daily / total limits | 5% / 10% | Compare the lower of balance and equity with the stricter daily or overall floor. |
+| Phase target | 8% | Withhold a candidate size once the balance reaches the modeled target. |
+| Risk / reversal risk | 0.25% / 0.125% | This reversal setup uses the smaller budget, subject to available room. |
+| Reserve / margin fraction | 0.25% / 0.20 | Keep a cash reserve and cap usable margin. |
+| Annual volatility | 4% | Input to the second size ceiling. It makes no return prediction. |
+| Event buffer | 5 minutes | Suppress watches during the configured window around a relevant high-impact event. |
+
+The default calendar refreshes hourly. Missing or incomplete coverage can produce **CHECK NEWS**. To use `--calendar`, supply a current, independently checked JSON array with timezone-aware times. The optional `end_utc` extends an event. This example shows the schema only.
+
+```json
+[
+  {"currency":"USD","impact":"HIGH","title":"Example event","time_utc":"2026-12-21T13:30:00Z"}
+]
+```
+
+### Price and account inputs
+
+- **Yahoo reference** uses a separate symbol mapping for each instrument. H4 bars require four consecutive H1 bars. Yahoo daily FX ranges are adjusted to enclose the open and close for display. Daily compression flags are disabled for that proxy.
+- **MT5** requires a configured Windows terminal. Without `--reference`, the reader requests candles starting at position 1 and falls back to Yahoo for a symbol if terminal data are unavailable. Set `MT5_SERVER_OFFSET_SECONDS` when timestamps need an offset. Check the source printed on each card.
+- **Optional snapshot** comes from a separate read-only exporter. Set `ALPHA_SNAPSHOT` to its private file path and `ALPHA_PROFILE` to the matching profile identifier. The default path is `~/.config/fp-swing-mt5.json`. The exporter and credentials are outside this project. Missing, expired or mismatched data can produce **DD UNKNOWN**.
+
+<details>
+<summary>Snapshot fields and sizing checks</summary>
+
+The reader expects `profile`, Unix seconds in `asof` and `reset_at`, a provider-aligned `daily_anchor`, `balance`, `equity`, `busy`, `free_margin`, `used_margin` and a `contracts` object keyed by scanner symbol. Supply `open_risk_usd` if the optional open-risk cap is enabled.
+
+Each contract needs `timestamp`, `bid`, `ask`, `margin`, `step`, `min_lot`, `max_lot`, `contract`, `point_usd` and `min_distance`. Here `point_usd` is the USD value of one full price unit per lot. The snapshot and broker quote must be current within 150 seconds. Exposure, stale prices, excessive price differences, missing inputs or insufficient margin can suppress sizing. See [guards.py](guards.py) for the exact tests.
+
+</details>
+
+## Oracle Linux and Discord
+
+Run the [launcher](run.sh) on a Linux VM with the project virtual environment already installed. It uses Yahoo reference prices and **enables Discord delivery**. Dry-run the CLI first. Use a private configuration directory outside the checkout.
+
+```sh
+install -d -m 700 "$HOME/.config/azalyst-alpha-x"
+umask 077
+```
+
+Store the Discord webhook URL in `~/.config/azalyst-alpha-x/discord` and the expected snapshot profile identifier in `~/.config/azalyst-alpha-x/profile`. Both are single-line files with mode `600`. Use an empty profile file for reference-only monitoring without an account exporter. The launcher reads both files, then exports `ALPHA_DISCORD_WEBHOOK` and `ALPHA_PROFILE` to the scanner process. Keep secrets out of source control, logs and command history.
+
+For a checkout at `~/azalyst-alpha-x`, this example runs three minutes after each quarter hour. Use one schedule per installation and a UTC host clock. The lock prevents overlapping runs.
+
+```cron
+3,18,33,48 * * * * /usr/bin/flock -n "$HOME/.config/azalyst-alpha-x/scan.lock" "$HOME/azalyst-alpha-x/run.sh" >> "$HOME/.config/azalyst-alpha-x/scan.log" 2>&1
+```
+
+Remove that entry to stop scheduled scans. The repository has no automatic deployment step.
+
+### Reading the output
+
+| Status in `output/last.json` | Meaning |
+| --- | --- |
+| `watch` | A setup passed the alert filters. Check the news and sizing fields separately. |
+| `quiet` | No failure test on the latest decision bar. |
+| `closed_or_stale` | Fewer than 70 M15 bars, gaps in the latest three bars, or a close outside the configured 22-minute freshness window. |
+| `impulse_or_data_veto` | Direction blocked or higher-timeframe history insufficient or stale. |
+| `spike` / `news_lock` | The latest return triggered the spike filter or a relevant event is inside the buffer. |
+| `error` | A symbol failed. Inspect the exception class. A scan with any error exits with status 1. |
+
+Each run replaces `output/last.json`. Card files use `output/<symbol>_M15_card.png` and may come from an earlier run. Check the timestamp. The local SQLite database at `output/alerts.sqlite` deduplicates on symbol, timeframe, close, rule and direction. A pending receipt after an ambiguous network failure requires checking Discord before retrying. Keep the database across upgrades. Separate output folders have independent delivery histories.
+
+## Maintenance and validation
+
+| Files | Responsibility |
+| --- | --- |
+| [run_scanner.py](run_scanner.py) · [data_feed.py](data_feed.py) | CLI, closed bars, caching, scan reports and delivery |
+| [scanner.py](scanner.py) · [indicators.py](indicators.py) | Swing confirmation, context and calculations |
+| [guards.py](guards.py) · [card_renderer.py](card_renderer.py) | News, snapshot checks, risk estimates and PNG generation |
+| [rules_loader.py](rules_loader.py) · [audit/](audit/) | Runtime scope checks, source metadata, audit scripts and ledgers |
+| [tests/](tests/) | Synthetic replay, formula checks, chart rendering, delivery behavior and library integrity |
+
+Run `python -m pytest -q` after changes. The suite checks that altering future bars leaves earlier decisions unchanged and that the source JSON files match the [input hashes](audit/sources.json). No books or live accounts are required for these tests.
+
+The [QA report](qa_report.md) distinguishes structural checks from semantic review. The [ledger](audit/rules.json) covers 574 IDs. The [threshold review](audit/thresholds.json) flags 174 comparisons across 93 rules for inspection. The full collection still needs semantic review. No historical profitability or out-of-sample performance has been established.
+
+Before enabling a new rule, document its market and timeframe, verify its cited conditions, define how conflicts are handled, and add positive, negative and future-data tests. Update the reviewed scope and loader checks together. Evaluate costs and out-of-sample behavior separately.
+
+<details>
+<summary>Optional local evidence rebuild</summary>
+
+This step requires your own copies of the 11 source PDFs, numbered 1 through 11 with a space after each number in your Downloads folder. Use the same ordering as the source table and set `CARVER_REPO` to a local checkout of the pinned revision. Run from the repository root in a separate working copy. The build regenerates the master and review metadata.
+
+```sh
+python -m pip install PyMuPDF
+python audit/extract.py
+python audit/render.py
+python audit/build.py
+python audit/review.py
+python -m pytest -q
+```
+
+The optional render step produces page images for visual review. Open `private/review.html` locally for field comparisons. Keep the entire `private/` directory, all books, screenshots, credentials and runtime state out of Git.
+
+</details>

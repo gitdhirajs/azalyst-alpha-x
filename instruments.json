@@ -1,0 +1,166 @@
+{
+  "EURUSD": [
+    "EURUSD=X",
+    "forex"
+  ],
+  "GBPUSD": [
+    "GBPUSD=X",
+    "forex"
+  ],
+  "AUDUSD": [
+    "AUDUSD=X",
+    "forex"
+  ],
+  "NZDUSD": [
+    "NZDUSD=X",
+    "forex"
+  ],
+  "USDJPY": [
+    "USDJPY=X",
+    "forex"
+  ],
+  "USDCAD": [
+    "USDCAD=X",
+    "forex"
+  ],
+  "USDCHF": [
+    "USDCHF=X",
+    "forex"
+  ],
+  "EURGBP": [
+    "EURGBP=X",
+    "forex"
+  ],
+  "EURJPY": [
+    "EURJPY=X",
+    "forex"
+  ],
+  "EURAUD": [
+    "EURAUD=X",
+    "forex"
+  ],
+  "EURCAD": [
+    "EURCAD=X",
+    "forex"
+  ],
+  "EURCHF": [
+    "EURCHF=X",
+    "forex"
+  ],
+  "EURNZD": [
+    "EURNZD=X",
+    "forex"
+  ],
+  "GBPJPY": [
+    "GBPJPY=X",
+    "forex"
+  ],
+  "GBPAUD": [
+    "GBPAUD=X",
+    "forex"
+  ],
+  "GBPCAD": [
+    "GBPCAD=X",
+    "forex"
+  ],
+  "GBPCHF": [
+    "GBPCHF=X",
+    "forex"
+  ],
+  "GBPNZD": [
+    "GBPNZD=X",
+    "forex"
+  ],
+  "AUDJPY": [
+    "AUDJPY=X",
+    "forex"
+  ],
+  "AUDCAD": [
+    "AUDCAD=X",
+    "forex"
+  ],
+  "AUDCHF": [
+    "AUDCHF=X",
+    "forex"
+  ],
+  "AUDNZD": [
+    "AUDNZD=X",
+    "forex"
+  ],
+  "NZDJPY": [
+    "NZDJPY=X",
+    "forex"
+  ],
+  "NZDCAD": [
+    "NZDCAD=X",
+    "forex"
+  ],
+  "NZDCHF": [
+    "NZDCHF=X",
+    "forex"
+  ],
+  "CADJPY": [
+    "CADJPY=X",
+    "forex"
+  ],
+  "CADCHF": [
+    "CADCHF=X",
+    "forex"
+  ],
+  "CHFJPY": [
+    "CHFJPY=X",
+    "forex"
+  ],
+  "XAUUSD": [
+    "GC=F",
+    "precious_metals"
+  ],
+  "XAGUSD": [
+    "SI=F",
+    "precious_metals"
+  ],
+  "USOIL": [
+    "CL=F",
+    "energies"
+  ],
+  "UKOIL": [
+    "BZ=F",
+    "energies"
+  ],
+  "SPX500": [
+    "ES=F",
+    "equity_indices"
+  ],
+  "NDX100": [
+    "NQ=F",
+    "equity_indices"
+  ],
+  "DJI30": [
+    "YM=F",
+    "equity_indices"
+  ],
+  "GER40": [
+    "^GDAXI",
+    "equity_indices"
+  ],
+  "FTSE100": [
+    "^FTSE",
+    "equity_indices"
+  ],
+  "JP225": [
+    "^N225",
+    "equity_indices"
+  ],
+  "STX50": [
+    "^STOXX50E",
+    "equity_indices"
+  ],
+  "BTCUSD": [
+    "BTC-USD",
+    "crypto"
+  ],
+  "ETHUSD": [
+    "ETH-USD",
+    "crypto"
+  ]
+}

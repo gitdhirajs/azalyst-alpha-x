@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+
+rules/raw/*.json -text whitespace=cr-at-eol
+*.md text eol=lf

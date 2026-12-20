@@ -1,0 +1,8 @@
+[
+ {"topic":"ADX","alternatives":["Elder EMA 13","Wilder RMA 14","Raschke Gapper ADX 12 and DI 28"],"policy":"Keep separate. No ADX substitution."},
+ {"topic":"Envelope","alternatives":["Elder EMA 21 with population SD","SMA 20 Bollinger"],"policy":"Separate implementations. Contraction uses range or historical volatility."},
+ {"topic":"Stops","alternatives":["Grimes excursion extreme","Elder SafeZone or Nic","Douglas fixed initial stop","Connors equity experiments without stops"],"policy":"Never remove or widen an initial stop. Show a reference level only."},
+ {"topic":"Sizing","alternatives":["Tharp percent risk","Carver annual volatility","Elder monthly heat"],"policy":"Apply account and instrument limits first. No scaling up from the minimum."},
+ {"topic":"Time base","alternatives":["Volman 70 tick","Raschke daily","M15 decision bar"],"policy":"Keep tick patterns disabled. Daily squeeze is context only."},
+ {"topic":"News","alternatives":["Lien release setups","Raschke reversal","FundingPips plan"],"policy":"Account restriction or missing coverage takes precedence."}
+]

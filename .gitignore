@@ -1,0 +1,46 @@
+# Local evidence, credentials and generated reports
+private/
+output/
+.env*
+*.env
+*.log
+*.tmp
+*.pem
+*.key
+*.sqlite*
+*.db
+*.csv
+*.pdf
+*.epub
+*.mobi
+*.azw*
+*.djvu
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.zip
+*.tar*
+*.7z
+*.html
+*.txt
+!requirements.txt
+
+# Allow only reviewed JSON data paths
+*.json
+!/master_rules.json
+!/instruments.json
+!/profile.json
+!/audit/conflicts.json
+!/audit/scopes.json
+!/audit/sources.json
+!/audit/rules.json
+!/audit/thresholds.json
+!/rules/raw/*.json
+
+# Local Python files
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.py[cod]

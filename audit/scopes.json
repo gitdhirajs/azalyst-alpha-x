@@ -1,0 +1,92 @@
+{
+  "CARVER_M01_R01": {
+    "citation": "sysquant/estimators/vol.py::simple_ewvol_calc, L184-L190; sysquant/estimators/vol.py::simple_vol_calc, L193-L199; systems/rawdata.py::RawData.daily_returns_volatility, L153-L219",
+    "book_id": "CARVER",
+    "verified_scope": "Simple EW volatility, 35 days and 10 observations",
+    "codability": "fully_codable",
+    "fx_gold_fit": "rescale",
+    "qa_status": "scope_checked",
+    "rule_id": "CARVER_M01_R01"
+  },
+  "CARVER_M05_R01": {
+    "citation": "systems/positionsizing.py::PositionSizing.annual_cash_vol_target, L486-L495; systems/positionsizing.py::PositionSizing.get_daily_cash_vol_target, L479-L484; sysdata/config/defaults.yaml, L221-L223; syscore/dateutils.py, L26-L27",
+    "book_id": "CARVER",
+    "verified_scope": "Annual budget divided by 16",
+    "codability": "fully_codable",
+    "fx_gold_fit": "rescale",
+    "qa_status": "scope_checked",
+    "rule_id": "CARVER_M05_R01"
+  },
+  "CARVER_M05_R02": {
+    "citation": "systems/positionsizing.py::PositionSizing.get_block_value, L290-L325; systems/positionsizing.py::PositionSizing.get_instrument_currency_vol, L247-L288; systems/positionsizing.py::PositionSizing.get_instrument_value_vol, L205-L245; systems/positionsizing.py::PositionSizing.get_average_position_at_subsystem_level, L163-L203",
+    "book_id": "CARVER",
+    "verified_scope": "Cash risk per price unit and volatility scalar",
+    "codability": "fully_codable",
+    "fx_gold_fit": "rescale",
+    "qa_status": "scope_checked",
+    "rule_id": "CARVER_M05_R02"
+  },
+  "ELDER_CH40_R01": {
+    "citation": "Ch 40, pp. 162-166, Figs 40.1-40.2",
+    "book_id": "ELDER",
+    "verified_scope": "EMA and histogram slopes, two-screen veto, pp. 162–166",
+    "codability": "fully_codable",
+    "fx_gold_fit": "direct",
+    "qa_status": "scope_checked",
+    "rule_id": "ELDER_CH40_R01"
+  },
+  "ELDER_CH41_R02": {
+    "citation": "Ch 41, p. 172",
+    "book_id": "ELDER",
+    "verified_scope": "RMS of 21 deviations from EMA and quiet-market context, p. 172",
+    "codability": "fully_codable",
+    "fx_gold_fit": "direct",
+    "qa_status": "scope_checked",
+    "rule_id": "ELDER_CH41_R02"
+  },
+  "GRIMES_CH01_R02": {
+    "citation": "Ch 1, p. 15–18, Fig 1.3–1.5",
+    "book_id": "GRIMES",
+    "verified_scope": "First-order pivot, pp. 15–16",
+    "codability": "fully_codable",
+    "fx_gold_fit": "direct",
+    "qa_status": "scope_checked",
+    "rule_id": "GRIMES_CH01_R02"
+  },
+  "GRIMES_CH06_R01": {
+    "citation": "Ch 6, p. 150–153, Fig 6.1–6.2; Ch 10, p. 314–322, Fig 10.19–10.25",
+    "book_id": "GRIMES",
+    "verified_scope": "Same-bar or following-bar failure test, close and extreme only, pp. 150–152",
+    "codability": "fully_codable",
+    "fx_gold_fit": "direct",
+    "qa_status": "scope_checked",
+    "rule_id": "GRIMES_CH06_R01"
+  },
+  "RASCHKE_CH19_R01": {
+    "citation": "Ch 19, p. 109–114, Ex 19.1–19.4",
+    "book_id": "RASCHKE",
+    "verified_scope": "ID/NR4 condition only, pp. 109–110",
+    "codability": "fully_codable",
+    "fx_gold_fit": "rescale",
+    "qa_status": "scope_checked",
+    "rule_id": "RASCHKE_CH19_R01"
+  },
+  "RASCHKE_CH20_R01": {
+    "citation": "Ch 20, p. 115–121, Ex 20.1–20.6",
+    "book_id": "RASCHKE",
+    "verified_scope": "HV(6)/HV(100) and inside OR NR4, p. 115",
+    "codability": "fully_codable",
+    "fx_gold_fit": "rescale",
+    "qa_status": "scope_checked",
+    "rule_id": "RASCHKE_CH20_R01"
+  },
+  "THARP_CH12_R04": {
+    "citation": "Ch 12, pp. 292–296, 299, 303–304, Fig 12-5, Tables 12-4, 12-5, 12-7",
+    "book_id": "THARP",
+    "verified_scope": "Percent-risk unit formula, pp. 292–293",
+    "codability": "fully_codable",
+    "fx_gold_fit": "direct",
+    "qa_status": "scope_checked",
+    "rule_id": "THARP_CH12_R04"
+  }
+}
