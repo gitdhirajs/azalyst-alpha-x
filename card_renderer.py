@@ -47,8 +47,10 @@ def render_scanner_card(
     vol_pct=4,
     stage="Phase 1",
     plan="2-Step Standard Swing",
+    market=None,
 ):
-    canvas = Image.new("RGB", (2800, 2320), BG)
+    extra = 215 if market else 0
+    canvas = Image.new("RGB", (2800, 2320 + extra * 2), BG)
     d = ImageDraw.Draw(canvas)
 
     def write(x, y, v, size=20, color=TEXT, bold=False, anchor="lm", width=None):
@@ -141,16 +143,32 @@ def render_scanner_card(
         line(1165, yy, 1180, pos, col)
         rect(1180, pos - 14, 1347, pos + 14, col, 5)
         write(1264, pos, label + "  " + fmt(price), 17, BG, True, "mm", 158)
-    rect(32, 616, 1368, 832, PANEL, 15)
+    if market:
+        rect(32, 616, 1368, 816, PANEL, 15)
+        write(58, 650, "M15   /   MARKET STAGE", 17, UP, True)
+        write(314, 649, market["stage"], 25, TEXT, True, width=735)
+        write(1341, 650, "CONTEXT ONLY", 16, GOLD, True, "rm")
+        write(58, 691, market["evidence"], 20, SUB, width=1270)
+        line(58, 714, 1341, 714, GRID)
+        for j, item in enumerate(market["scenarios"][:2]):
+            y0 = 743 + 42 * j
+            write(58, y0, item["label"].split(" · ")[-1], 19, TEXT, True, width=190)
+            write(261, y0, item["source"], 16, SKY, width=185)
+            write(461, y0, item["condition"], 18, TEXT, width=701)
+            veto = item["filter"] == "Impulse veto"
+            write(1341, y0, item["filter"], 17, DN if veto else GOLD, True, "rm", 162)
+        if not market["scenarios"]:
+            write(58, 755, "No matching pattern on this close. Daily filters are evaluated separately.", 20, SUB)
+    rect(32, 616 + extra, 1368, 832 + extra, PANEL, 15)
     for n, (k, v) in enumerate(
         zip(
             ("TIMEFRAME", "SUPPORT", "RESISTANCE", "IMPULSE", "TREND"),
             (58, 297, 635, 982, 1190),
         )
     ):
-        write(v, 646, k, 17, SUB, True)
+        write(v, 646 + extra, k, 17, SUB, True)
     for j, row in enumerate(mtf_rows[:4]):
-        yy = 687 + j * 38
+        yy = 687 + extra + j * 38
         for k, x0, span in zip(
             ("tf", "sup", "res", "impulse", "trend"),
             (58, 297, 635, 982, 1190),
@@ -161,16 +179,16 @@ def render_scanner_card(
                 val, TEXT
             )
             write(x0, yy, val, 21, color, k in ["tf", "impulse"], width=span)
-    rect(32, 847, 1368, 1007, PANEL, 15)
+    rect(32, 847 + extra, 1368, 1007 + extra, PANEL, 15)
     write(
-        57, 878, f"{plan}   /   {stage}   /   ${equity:,.0f}", 21, TEXT, True, width=650
+        57, 878 + extra, f"{plan}   /   {stage}   /   ${equity:,.0f}", 21, TEXT, True, width=650
     )
     news = {"CLEAR": "NO EVENT IN WINDOW", "LOCKED": "NEWS LOCK"}.get(
         guard["news"], "CHECK NEWS"
     )
     write(
         1329,
-        878,
+        878 + extra,
         guard["dd"] + "    /    " + news + ("    /    SPIKE" if guard["spike"] else ""),
         19,
         DN if guard["news"] == "LOCKED" or guard["spike"] else GOLD,
@@ -194,10 +212,10 @@ def render_scanner_card(
         (894, "MINIMUM ONLY", lots("lot")),
         (1152, "EST. LOSS", f"${guard['risk']:.2f}" if guard.get("risk") else "—"),
     ]:
-        write(xpos, 928, label, 16, SUB, True)
-        write(xpos, 971, v, 25, TEXT, True)
+        write(xpos, 928 + extra, label, 16, SUB, True)
+        write(xpos, 971 + extra, v, 25, TEXT, True)
     info = [
-        "Grimes • " + sig.label if sig else "Waiting for a failure test",
+        "Grimes • " + sig.label if sig else "No confirmed entry",
         "Elder • " + ("No veto" if guard.get("permitted") else "Check impulse"),
     ]
     info += [
@@ -208,11 +226,11 @@ def render_scanner_card(
         }[f]
         for f in flags
     ]
-    write(40, 1043, "     /     ".join(info), 20, SKY, True, width=825)
-    write(1358, 1043, guard["reason"], 19, GOLD, True, "rm", 477)
+    write(40, 1043 + extra, "     /     ".join(info), 20, SKY, True, width=825)
+    write(1358, 1043 + extra, guard["reason"], 19, GOLD, True, "rm", 477)
     write(
         40,
-        1087,
+        1087 + extra,
         "Grimes pp. 15–18, 150–153    •    Elder pp. 162–166    •    Tharp pp. 292–296    •    Carver positionsizing.py L163–203, 479–495",
         17,
         SUB,
@@ -223,8 +241,8 @@ def render_scanner_card(
         note += "   Raschke & Connors pp. 109–110, 115."
     if "ELDER_CH41_R02" in flags:
         note += "   Elder p. 172."
-    write(40, 1124, note, 17, SUB, width=1315)
+    write(40, 1124 + extra, note, 17, SUB, width=1315)
     result = Path(output_path)
     result.parent.mkdir(exist_ok=True, parents=True)
-    canvas.resize((1400, 1160), Image.Resampling.LANCZOS).save(result)
+    canvas.resize((1400, 1160 + extra), Image.Resampling.LANCZOS).save(result)
     return result

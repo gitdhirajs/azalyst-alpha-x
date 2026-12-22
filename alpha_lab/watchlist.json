@@ -1,0 +1,70 @@
+{
+  "models": [
+    {
+      "symbol": "JP225",
+      "tf": "H1",
+      "model": "RASCHKE_S14.H1"
+    },
+    {
+      "symbol": "ETHUSD",
+      "tf": "D1",
+      "model": "PARDO_S02"
+    },
+    {
+      "symbol": "NDX100",
+      "tf": "M30",
+      "model": "RASCHKE_S14.M30"
+    },
+    {
+      "symbol": "JP225",
+      "tf": "H1",
+      "model": "RASCHKE_S15.H1"
+    },
+    {
+      "symbol": "STX50",
+      "tf": "D1",
+      "model": "GRIMES_S01.D1"
+    },
+    {
+      "symbol": "USDCAD",
+      "tf": "D1",
+      "model": "PARDO_S02"
+    },
+    {
+      "symbol": "EURCHF",
+      "tf": "D1",
+      "model": "RASCHKE_S05"
+    },
+    {
+      "symbol": "ETHUSD",
+      "tf": "M30",
+      "model": "GRIMES_S05.M30"
+    }
+  ],
+  "references": {
+    "RASCHKE_S14": {
+      "name": "Three Little Indians",
+      "citation": "Ch 14, printed pp. 80, 85–87 (PDF pp. 84, 89–91)"
+    },
+    "PARDO_S02": {
+      "name": "Momentum surge",
+      "citation": "Ch 3, p. 45"
+    },
+    "RASCHKE_S15": {
+      "name": "Wolfe Waves",
+      "citation": "Ch 15, printed pp. 88–95 (PDF pp. 92–99)"
+    },
+    "GRIMES_S01": {
+      "name": "Failure Test",
+      "citation": "Ch 6, p. 150-153, Fig 6.1 (FOSL Daily), Fig 6.2 (EURUSD Daily)"
+    },
+    "RASCHKE_S05": {
+      "name": "2-Period ROC Pivot Cycle",
+      "citation": "Ch 8, printed pp. 42–47 (PDF pp. 46–51)"
+    },
+    "GRIMES_S05": {
+      "name": "The Anti",
+      "citation": "Ch 6, p. 170-173, Fig 6.14 (30m SPY Sell Anti)"
+    }
+  }
+}

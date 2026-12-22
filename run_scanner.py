@@ -8,6 +8,7 @@ import requests
 from data_feed import fetch, UNIVERSE, ROOT
 from scanner import context, build_mtf_summary
 from rules_loader import active_library
+from market_stage import market_context
 from card_renderer import render_scanner_card
 from guards import assess, read_snapshot, refresh_calendar
 
@@ -137,7 +138,9 @@ def inspect(symbol, pack, now, cfg, rules, calendar, account, folder, preview=Fa
         if g["news"] == "LOCKED"
         else "watch"
     )
+    market = market_context(df, signals, states, flags, digits, valid_frames)
     result = {
+        "market": market,
         "symbol": symbol,
         "source": source,
         "close_utc": close.isoformat(),
@@ -172,6 +175,7 @@ def inspect(symbol, pack, now, cfg, rules, calendar, account, folder, preview=Fa
         cfg["annual_vol_pct"],
         cfg["stage"],
         cfg["plan"],
+        market=market,
     )
     result["card"] = png.name
     if not sig:
@@ -179,6 +183,7 @@ def inspect(symbol, pack, now, cfg, rules, calendar, account, folder, preview=Fa
     lines = [
         f"**AZALYST ALPHA X  •  {symbol} M15  •  {sig.direction} WATCH**",
         f"{source}  •  {close:%d %b %Y %H:%M} UTC",
+        f"Market stage • {market['stage']}",
         f"{sig.detail}  H1 / H4 Impulse  {' / '.join(states)}",
         f"Close {sig.entry:.{digits}f}  |  SL {sig.stop_loss:.{digits}f}  |  TP {sig.target:.{digits}f}  |  2R gross",
         f"{g['dd']}  •  "

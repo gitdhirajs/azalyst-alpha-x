@@ -1,0 +1,35 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Alpha X · Historical setup explorer</title>
+<style>*{box-sizing:border-box}body{background:#07121f;color:#e3edf7;font:15px/1.52 "Segoe UI",Arial,sans-serif;margin:0}main{max-width:1170px;margin:auto;padding:26px}header,.line{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}b,th{color:#56e0c9}small,summary,label{color:#9bb4cb}header{letter-spacing:1.5px;font-size:13px;font-weight:700}aside{color:#eac37e}h1{font-size:30px;letter-spacing:-1px;margin:17px 0 1px}p{margin:6px 0 12px}section,details{background:#101f31;padding:20px;border:1px solid #243852;border-radius:14px;margin:16px 0}select{border-radius:7px;border:1px solid #36516b;background:#0a1727;color:#e3edf7;font:inherit;padding:8px;max-width:100%}label{display:grid;gap:4px;font-size:14px}label:last-child{flex:1;min-width:0}svg{width:100%;display:block;background:#0b1828;margin:15px 0;border-radius:8px}#metrics{display:flex;flex-wrap:wrap;gap:18px}#metrics div{min-width:115px}#metrics strong{display:block;font:600 18px Consolas,monospace}#src{display:block;color:#a9bdd5}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;border-bottom:1px solid #27394d;padding:9px 10px}td:nth-child(n+3),th:nth-child(n+3){text-align:right}tbody tr{cursor:pointer}tbody tr:hover,tbody tr:focus{background:#203b50}summary{cursor:pointer}h2{margin:6px 0;font-size:21px}a{color:#72c5f5}.mute{color:#adbed0}.scroll{overflow:auto}@media(max-width:650px){main{padding:10px}section{padding:12px}.line{display:block}label{margin:8px 0}h1{font-size:24px}}</style>
+<main><header><b>AZALYST &nbsp; / &nbsp; ALPHA X</b><aside>HISTORICAL MT5 REPLAY &nbsp; · &nbsp; NO LIVE ORDERS</aside></header>
+<h1>Which setup matched the chart?</h1>
+<p class="mute">Latest simulated entry for each model and instrument through 30 November 2026. Broker clock. Select a row below to inspect the pattern.</p>
+<section><div class="line"><label>Instrument<select id="sym"></select></label><label>Timeframe<select id="tf"></select></label><label>Matched model<select id="model"></select></label></div>
+<div id="display"><h2 id="title"></h2><b id="stage"></b><p id="text"></p><div id="metrics"></div><svg viewBox="0 0 960 325" role="img" aria-label="Pre-entry candle chart with planned levels" id="chart"></svg><small id="src"></small><p class="mute" id="perf"></p></div><p id="none" hidden>No eligible replay fills under this study’s margin and risk limits. See individual.csv for rejected signals.</p></section>
+<section><h2>Positive in both test periods after doubling costs</h2><p class="mute">At least 20 trades per period. Sorted by combined base-case profit in USD. The shortlist uses both periods and is exposed to selection bias.</p><div class="scroll"><table><thead><tr><th>Instrument</th><th>Model</th><th>Trades</th><th>2025</th><th>Jan–Nov 2026</th><th>Combined</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<details><summary>How to interpret the evidence</summary><p>These are independent simulations. The lines show the planned levels at entry. Only candles completed before the entry interval are plotted. A breakout inside an interval can occur after its displayed start time. A stop or a gap can lose more than the $10 planned budget. A missing target means the model uses another exit.</p><p>Proxies quantify chart judgments. Transfers test a different instrument from the book. Adapted rules add execution assumptions. Book references come from the research index. Each trade needs source review and fresh data before live consideration.</p><a href="coverage.csv">Coverage</a> · <a href="rules.csv">Rule definitions</a> · <a href="individual.csv">All results</a> · <a href="account.csv">Shared account</a> · <a href="Findings.md">Study notes</a></details></main>
+<script>
+const D=PAYLOAD,$=id=>document.getElementById(id),sym=$('sym'),tf=$('tf'),model=$('model'),money=v=>(v<0?'−$':'$')+Math.abs(v).toFixed(2);
+function options(el,items,chosen){el.replaceChildren(...items.map(([k,label])=>new Option(label,k)));if(chosen&&items.some(x=>x[0]===chosen))el.value=chosen}
+function select(s,k){sym.value=s;const a=D.examples[s];$('display').hidden=!a.length;$('none').hidden=!!a.length;const chosen=a.find(x=>x.k===k);options(tf,[...new Set(a.map(x=>x.tf))].sort().map(t=>[t,t]),chosen?.tf);populate(k)}
+function populate(k){options(model,D.examples[sym.value].filter(x=>x.tf===tf.value).map(x=>[x.k,x.k+' · '+D.info[x.k].name]),k);draw()}
+function draw(){
+ const x=D.examples[sym.value].find(a=>a.k===model.value);if(!x)return;
+ const v=D.info[x.k],round=y=>Number(y.toFixed(x.digits)).toString();
+ $('title').textContent=sym.value+'   /   '+tf.value+'   ·   '+v.name;
+ $('stage').textContent=[x.side>0?'LONG':'SHORT',x.at+' trigger interval',v.regime,v.kind].join('    ·    ');
+ $('text').textContent=x.k.startsWith('RASCHKE_S14') && x.side<0 ? v.rule.replace('descending confirmed troughs','ascending confirmed peaks') : (x.side<0?'Short side · mirror any long-side conditions. ':'')+v.rule;$('src').textContent=v.ref;
+ $('perf').textContent=x.perf;
+ $('metrics').innerHTML=[['Entry',round(x.p)],['Initial stop',round(x.sl)],['Target',x.tp?round(x.tp):'Rule exit'],['Lots',x.vol],['Planned risk',money(x.risk)]].map(([k,n])=>'<div><small>'+k+'</small><strong>'+n+'</strong></div>').join('');
+ const a=x.bars,levels=[['Entry',x.p,'#83bcff'],['Stop',x.sl,'#ff8793'],['Target',x.tp,'#50dfbc']].filter(l=>l[1]!=null);
+ let lo=Math.min(...a.map(r=>r[2]),...levels.map(r=>r[1])),hi=Math.max(...a.map(r=>r[1]),...levels.map(r=>r[1]));
+ let y=p=>24+254*(hi-p)/(hi-lo||1),w=788/Math.max(1,a.length),svg='';
+ for(let j=0;j<6;j++){let Y=24+j*50.8;svg+='<path stroke="#21344a" d="M12 '+Y+'H805"/>'}
+ a.forEach(([o,h,l,c],i)=>{let color=c>=o?'#40cdb3':'#ef727f',mid=14+w*(i+.5);svg+='<path stroke="'+color+'" d="M'+mid+' '+y(h)+'V'+y(l)+'"/><rect x="'+(mid-w*.3)+'" y="'+Math.min(y(c),y(o))+'" height="'+Math.max(1,Math.abs(y(c)-y(o)))+'" width="'+w*.6+'" fill="'+color+'"/>'});
+ let yy=-10;levels.sort((a,b)=>b[1]-a[1]).forEach(([label,p,color])=>{yy=Math.max(yy+18,y(p));svg+='<path stroke="'+color+'" stroke-dasharray="4 5" d="M12 '+y(p)+'H810L818 '+yy+'"/><text x="822" y="'+(yy+4)+'" fill="'+color+'" font-size="13">'+label+' '+round(p)+'</text>'});
+ $('chart').innerHTML=svg+'<g fill="#95abc1" font-size="13"><text x="14" y="310">'+x.start+'</text><text text-anchor="end" x="802" y="310">Last completed bar · '+x.last+'</text></g>'
+}
+sym.onchange=()=>select(sym.value);tf.onchange=()=>populate();model.onchange=draw;
+options(sym,Object.keys(D.examples).sort().map(s=>[s,s]));
+for(const row of D.short){let tr=document.createElement('tr');tr.tabIndex=0;tr.onclick=()=>{select(row[0],row[1]);window.scrollTo(0,0)};tr.onkeydown=e=>{if(e.key==='Enter')tr.click()};row.forEach((item,i)=>{let td=document.createElement('td');td.textContent=i>2?money(item):item;tr.append(td)});$('rows').append(tr)}
+select(...D.short[0].slice(0,2));
+</script></html>

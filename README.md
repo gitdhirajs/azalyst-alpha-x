@@ -4,11 +4,23 @@
 
 [Quick start](#quick-start) · [Signal walkthrough](#how-a-watch-works) · [Rule selection](#why-these-rules) · [Source library](#source-library) · [Deployment](#oracle-linux-and-discord) · [QA report](qa_report.md)
 
-| Coverage | Runtime | Research library |
+| Discord coverage | Discord runtime | Research library |
 | --- | --- | --- |
 | 28 FX pairs, 2 metals, 2 energies, 7 indices, 2 crypto pairs | 1 setup, 10 reviewed components, 4 timeframes | 574 records from 12 sources in 14 JSON files |
 
 > **Read the feed label first.** `YAHOO REFERENCE` identifies indicative prices that may be delayed. For example, the gold chart uses `GC=F` futures as a proxy for XAUUSD. Confirm the instrument, price, news and account limits independently. A watch can appear with unknown account or news status.
+
+## Which scanner is running?
+
+| Mode | Input and coverage | What appears |
+| --- | --- | --- |
+| [Oracle and Discord](#oracle-linux-and-discord) | Yahoo reference prices, 41 instruments, M15 setup with higher-timeframe checks | A directional **WATCH** for manual review. The chart shows the market stage, supporting evidence and conditions for related patterns. |
+| [Local Windows paper watch](alpha_lab/README.md#current-paper-watch) | FundingPips MT5, eight instrument and model combinations across six instruments, M30, H1 and D1 | A local dashboard and a sound when a new qualifying paper event appears after startup. |
+| [Historical research](alpha_lab/README.md) | Private MT5 history and strategy records | Independent replays, evaluation scenarios and an offline chart explorer. |
+
+**A WATCH does not turn into a confirmed BUY or SELL.** The Discord scanner has no automatic confirmation stage. The Windows monitor marks a completed pattern as `MATCH`, a crossed reference level as `TOUCHED` and a rejected size as `BLOCKED`. It does not verify open exposure, the remaining drawdown budget or news. Neither scanner places trades.
+
+To open the Windows dashboard, install the requirements below, open your FundingPips USD terminal and double-click [Start Alpha X.cmd](Start%20Alpha%20X.cmd). Leave its window open for minute-by-minute updates. Press Ctrl+C to stop. The [bundled watchlist](alpha_lab/watchlist.json) is for paper observation. Books, MT5 histories, account snapshots and generated results stay local.
 
 ## Quick start
 

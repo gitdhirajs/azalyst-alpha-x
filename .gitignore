@@ -30,6 +30,7 @@ output/
 *.json
 !/master_rules.json
 !/instruments.json
+!/alpha_lab/watchlist.json
 !/profile.json
 !/audit/conflicts.json
 !/audit/scopes.json
@@ -44,3 +45,6 @@ __pycache__/
 .ruff_cache/
 .venv/
 *.py[cod]
+
+# Local book library and research notes
+/booksjson/
