@@ -76,9 +76,28 @@ class CostScenario:
 
 COST_SCENARIOS: Dict[str, CostScenario] = {
     "base": CostScenario("base", 1.0, 1.0, 1.0, 1.0, False),
-    "stress_2x": CostScenario("stress_2x", 2.0, 2.0, 2.0, 1.0, False),
-    "stress_3x_news": CostScenario("stress_3x_news", 3.0, 3.0, 2.0, 1.5, False),
+    "stress_2x": CostScenario("stress_2x", 2.0, 2.0, 2.0, 2.0, False),
+    "stress_3x_news": CostScenario("stress_3x_news", 3.0, 3.0, 2.0, 3.0, False),
 }
+
+DEFAULT_SPREAD_FLOOR_UNITS: Dict[str, float] = {
+    "forex": 1.2,            # pips (conservative CFD floor when Spread==0/NaN)
+    "precious_metals": 25.0, # ticks ($0.25/oz gold)
+    "energies": 4.0,         # ticks ($0.04/bbl oil)
+    "equity_indices": 1.5,   # index pts (overridden per symbol below)
+    "crypto": 20.0,          # ticks
+}
+SYMBOL_MIN_SPREAD_PRICE: Dict[str, float] = {
+    "NDX100": 1.8, "DJI30": 3.0, "SPX500": 0.6, "GER40": 1.5, "JP225": 8.0, "STX50": 1.5, "FTSE100": 1.5,
+}
+
+
+def spread_floor_price(spec: InstrumentSpec) -> float:
+    if spec.symbol in SYMBOL_MIN_SPREAD_PRICE:
+        return SYMBOL_MIN_SPREAD_PRICE[spec.symbol]
+    units = DEFAULT_SPREAD_FLOOR_UNITS.get(spec.asset_class, 2.0)
+    unit_px = spec.pip_size if spec.asset_class == "forex" else spec.tick_size
+    return units * unit_px
 
 
 @dataclass(frozen=True)
@@ -290,7 +309,11 @@ def compute_overnight_swap_usd(
         return 0.0
     cur, end, total_mult = entry_day_utc.normalize(), exit_day_utc.normalize(), 0
     while cur < end:
-        total_mult += 3 if (spec.triple_swap_weekday is not None and cur.weekday() == spec.triple_swap_weekday) else 1
+        if spec.triple_swap_weekday is None:
+            total_mult += 1  # crypto trades 24/7
+        elif cur.weekday() < 5:
+            # Skip Sat/Sun because weekend carry is already bundled into triple_swap_weekday.
+            total_mult += 3 if cur.weekday() == spec.triple_swap_weekday else 1
         cur += pd.Timedelta(days=1)
     if spec.swap_mode == "points":
         per_day_pnl = rate * spec.point * point_usd
@@ -532,7 +555,7 @@ def gen_pardo_momentum_surge(
         side = np.r_[0.0, sig_t[:-1]]
         atr_shift = np.r_[np.nan, atr(df, 14).to_numpy(float)[:-1]]
         stop = np.where(side != 0, df["Open"].to_numpy(float) - side * stop_atr * atr_shift, np.nan)
-        return RawSignals(side, np.full(len(df), np.nan), stop, 0.0, np.r_[0.0, side[:-1]])
+        return RawSignals(side, np.full(len(df), np.nan), stop, 0.0, side.copy())
     if execution_mode != "intrabar_amb_drop":
         raise ValueError(f"Unknown execution_mode {execution_mode!r}")
     bh, bl, bo = df["High"].to_numpy(float), df["Low"].to_numpy(float), df["Open"].to_numpy(float)
@@ -541,7 +564,7 @@ def gen_pardo_momentum_surge(
     side = np.where(amb, 0.0, hit_u.astype(float) - hit_d.astype(float))
     entry = np.where(side > 0, np.maximum(bo, up), np.where(side < 0, np.minimum(bo, dn), np.nan))
     stop = np.where(side != 0, entry - side * stop_atr * prev_atr, np.nan)
-    return RawSignals(side, entry, stop, 0.0, np.r_[0.0, side[:-1]], ambiguous=amb, is_resting_intrabar=True)
+    return RawSignals(side, entry, stop, 0.0, side.copy(), ambiguous=amb, is_resting_intrabar=True)
 
 
 def gen_lien_round_level(
@@ -561,7 +584,7 @@ def gen_lien_round_level(
         bc = df["Close"].to_numpy(float)
         raw_t = np.where((p < sma20 - atr_stretch * a14) & (bl <= u) & (bc >= u), 1.0,
                          np.where((p > sma20 + atr_stretch * a14) & (bh >= d) & (bc <= d), -1.0, 0.0))
-        bucket = df.index.floor(f"{ALLOWED_TIMEFRAMES[timeframe]}min")
+        bucket = df.index.normalize()
         attempts = pd.Series(raw_t != 0, index=df.index).groupby(bucket).cumsum().to_numpy()
         sig_t = np.where(attempts == 1, raw_t, 0.0)
         side = np.r_[0.0, sig_t[:-1]]
@@ -571,7 +594,7 @@ def gen_lien_round_level(
         raise ValueError(f"Unknown execution_mode {execution_mode!r}")
     amb = buy & sell
     side = np.where(amb, 0.0, buy.astype(float) - sell.astype(float))
-    bucket = df.index.floor(f"{ALLOWED_TIMEFRAMES[timeframe]}min")
+    bucket = df.index.normalize()
     attempts = pd.Series(side != 0, index=df.index).groupby(bucket).cumsum().to_numpy()
     side = np.where(attempts == 1, side, 0.0)
     entry = np.where(side > 0, np.minimum(bo, u), np.where(side < 0, np.maximum(bo, d), np.nan))
@@ -583,7 +606,8 @@ def gen_random_null(
     df: pd.DataFrame, spec: InstrumentSpec, timeframe: str, htf_frames: Dict[str, pd.DataFrame],
     prob: float = 0.03, stop_atr: float = 2.0, rr: float = 2.0, seed: int = 20261225,
 ) -> RawSignals:
-    rng = np.random.default_rng(seed)
+    sym_seed = int.from_bytes(hashlib.blake2b(f"{seed}:{spec.symbol}:{timeframe}".encode(), digest_size=8).digest(), "big")
+    rng = np.random.default_rng(sym_seed)
     n = len(df)
     side = np.where(rng.random(n) < prob, rng.choice([-1.0, 1.0], size=n), 0.0)
     prev_atr = atr(df, 14).shift(1).to_numpy(float)
@@ -591,10 +615,19 @@ def gen_random_null(
     return RawSignals(side, np.full(n, np.nan), stop, rr, np.zeros(n))
 
 
+def _wrap_raschke(default_mode: str) -> Callable[..., RawSignals]:
+    def _fn(df: pd.DataFrame, spec: InstrumentSpec, tf: str, htf: Dict[str, pd.DataFrame], **kw: object) -> RawSignals:
+        mode = str(kw.pop("mode", default_mode))
+        if mode != default_mode:
+            raise ValueError(f"mode={mode!r} conflicts with registered {default_mode!r}")
+        return gen_raschke_id_nr4(df, spec, tf, htf, mode=mode, **kw)  # type: ignore[arg-type]
+    return _fn
+
+
 STRATEGY_REGISTRY: Dict[str, Callable[..., RawSignals]] = {
     "GRIMES_FT": gen_grimes_failure_test,
-    "RASCHKE_IDNR4": lambda df, spec, tf, htf, **kw: gen_raschke_id_nr4(df, spec, tf, htf, mode="id_nr4", **kw),
-    "RASCHKE_HV_SQUEEZE": lambda df, spec, tf, htf, **kw: gen_raschke_id_nr4(df, spec, tf, htf, mode="hv_squeeze", **kw),
+    "RASCHKE_IDNR4": _wrap_raschke("id_nr4"),
+    "RASCHKE_HV_SQUEEZE": _wrap_raschke("hv_squeeze"),
     "RASCHKE_ROC2": gen_raschke_roc2,
     "PARDO_SURGE": gen_pardo_momentum_surge,
     "LIEN_DOUBLE_ZERO": gen_lien_round_level,
@@ -639,14 +672,20 @@ def simulate_single(
     htf_frames: Optional[Dict[str, pd.DataFrame]] = None, rules: AccountRules = AccountRules(),
     scenario: CostScenario = COST_SCENARIOS["base"], events: Optional[Sequence[dict]] = None,
     covered_currencies: Optional[Iterable[str]] = None, start_ts: Optional[pd.Timestamp] = None,
-    end_ts: Optional[pd.Timestamp] = None, default_spread_ticks: float = 2.0,
-    enforce_account_stop: bool = False,
+    end_ts: Optional[pd.Timestamp] = None, default_spread_ticks: Optional[float] = None,
+    enforce_account_stop: bool = False, forced_fills: Optional[Dict[int, float]] = None,
+    use_spread_floors: bool = True,
 ) -> BacktestResult:
     htf = htf_frames or {}
     n, idx = len(df), df.index
     bo, bh, bl, bc = (df[k].to_numpy(float) for k in OHLC_COLS)
     raw_sp = df["Spread"].shift(1).to_numpy(float) * spec.point
-    sp = np.where(np.isfinite(raw_sp) & (raw_sp > 0), np.maximum(raw_sp, spec.tick_size), default_spread_ticks * spec.tick_size) * scenario.spread_mult
+    if use_spread_floors:
+        floor_px = spread_floor_price(spec) if default_spread_ticks is None else default_spread_ticks * spec.tick_size
+        sp = np.where(np.isfinite(raw_sp) & (raw_sp > 0), np.maximum(raw_sp, floor_px), floor_px) * scenario.spread_mult
+    else:
+        fb = (2.0 if default_spread_ticks is None else default_spread_ticks) * spec.tick_size
+        sp = np.where(np.isfinite(raw_sp) & (raw_sp > 0), np.maximum(raw_sp, spec.tick_size), fb) * scenario.spread_mult
     stages = tag_market_stage(df).shift(1).fillna("warmup").to_numpy()
     spikes = causal_spike_flags(df["Close"]).shift(1).fillna(False).to_numpy()
     daily_vol = _estimate_carver_daily_vol(df, timeframe, htf)
@@ -676,6 +715,9 @@ def simulate_single(
         if enforce_account_stop and last_trade_day is not None and (d - last_trade_day).days > rules.inactivity_days:
             outcome = "inactive"
             break
+        if forced_fills is not None:
+            if j not in forced_fills:
+                continue
         if sig.ambiguous.size == n and sig.ambiguous[j]:
             counts["ambiguous"] += 1
             continue
@@ -683,30 +725,38 @@ def simulate_single(
         if s == 0:
             continue
         counts["signals"] += 1
-        if j < free_at:
-            counts["busy"] += 1; continue
-        if spikes[j]:
-            counts["spike"] += 1; continue
-        if events is not None and check_news_strict(idx[j], spec.symbol, spec.asset_class, events, rules.news_minutes, covered_currencies) != "CLEAR":
-            counts["news"] += 1; continue
+        if forced_fills is None:
+            if j < free_at:
+                counts["busy"] += 1; continue
+            if spikes[j]:
+                counts["spike"] += 1; continue
+            if events is not None and check_news_strict(idx[j], spec.symbol, spec.asset_class, events, rules.news_minutes, covered_currencies) != "CLEAR":
+                counts["news"] += 1; continue
         p = bo[j] if not np.isfinite(sig.entry_price[j]) else float(sig.entry_price[j])
         sl = float(sig.stop_price[j])
         risk_dist = (p - sl) * s
         if not np.isfinite(p + sl + risk_dist) or risk_dist <= max(spec.tick_size, spec.min_stop_distance):
             counts["invalid"] += 1; continue
         tp = (p + s * risk_dist * sig.rr) if sig.rr > 0 else None
-        lots, loss_per_lot, _ = size_position(balance, balance, daily_floor, balance, 0.0, p, sl, float(sp[j]), float(daily_vol[j]), spec, rules, scenario)
-        if lots <= 0:
-            counts["size_skip"] += 1; continue
+        if forced_fills is not None:
+            lots = float(forced_fills[j])
+            loss_per_lot = (risk_dist + float(sp[j]) + spec.tick_size * scenario.slippage_ticks_rt) * spec.point_usd + roundtrip_fee_usd(spec, p, spec.point_usd, scenario)
+        else:
+            lots, loss_per_lot, _ = size_position(balance, balance, daily_floor, balance, 0.0, p, sl, float(sp[j]), float(daily_vol[j]), spec, rules, scenario)
+            if lots <= 0:
+                counts["size_skip"] += 1; continue
 
         e, exit_px, reason, open_exit = hi - 1, bc[hi - 1], "cutoff", False
         slip_half = 0.5 * spec.tick_size * scenario.slippage_ticks_rt
         fill_adj = p + (sp[j] + slip_half if s > 0 else -slip_half)
+        fee_est = roundtrip_fee_usd(spec, p, spec.point_usd, scenario) * lots
         for k in range(j, hi):
             dk = dates[k]
+            swap_acc = compute_overnight_swap_usd(spec, s, dates[j], dk, p, spec.point_usd, scenario) * lots
             if dk != cur_day:
                 cur_day = dk
-                anchor = max(balance, balance + (bo[k] - fill_adj) * s * spec.point_usd * lots)
+                mark_px = bo[k] if s > 0 else (bo[k] + sp[k])
+                anchor = max(balance, balance + (mark_px - fill_adj) * s * spec.point_usd * lots - fee_est - swap_acc)
                 daily_floor = math.ceil(anchor * (1.0 - rules.daily_pct / 100.0) * 100.0 - 1e-8) / 100.0
             if k > j:
                 if sig.max_bars > 0 and (k - j) >= sig.max_bars:
@@ -726,7 +776,7 @@ def simulate_single(
                 tp_hit = (tp is not None) and (not (k == j and sig.is_resting_intrabar)) and (fav_px <= tp)
                 eff_adv_fill = max(bo[k] + sp[k], sl) if k > j else sl
             worst_pnl = ((eff_adv_fill if stop_hit else adv_px) - fill_adj) * s * spec.point_usd * lots
-            eq_low = balance + worst_pnl
+            eq_low = balance + worst_pnl - fee_est - swap_acc
             max_dd = max(max_dd, peak - eq_low)
             if enforce_account_stop and eq_low <= max(overall_floor, daily_floor):
                 outcome = "total_dd" if eq_low <= overall_floor else "daily_dd"
@@ -769,10 +819,31 @@ def simulate_single(
             if balance >= rules.size * (1.0 + rules.target_pct / 100.0) and len(active_days) >= rules.min_trading_days:
                 outcome = "target"; break
 
-    dr = pd.Series([day_pnl.get(d, 0.0) / rules.size for d in pd.date_range(dates[lo], dates[hi - 1], freq="D")],
-                   index=pd.date_range(dates[lo], dates[hi - 1], freq="D"), dtype=float) if lo < hi else pd.Series(dtype=float)
+    if lo < hi:
+        cal_days = (
+            pd.date_range(dates[lo], dates[hi - 1], freq="D")
+            if spec.asset_class == "crypto"
+            else pd.DatetimeIndex(sorted(set(dates[lo:hi])))
+        )
+        dr = pd.Series([day_pnl.get(d, 0.0) / rules.size for d in cal_days], index=cal_days, dtype=float)
+    else:
+        dr = pd.Series(dtype=float)
     return BacktestResult(spec.symbol, timeframe, strategy_name, scenario.name, trades, counts, outcome,
                           float(balance), float(max_dd), float(100.0 * max_dd / rules.size), dr, eq_curve)
+
+
+def replay_stress_on_base_fills(
+    base_res: BacktestResult, df: pd.DataFrame, spec: InstrumentSpec, timeframe: str,
+    sig: RawSignals, htf_frames: Optional[Dict[str, pd.DataFrame]] = None,
+    rules: AccountRules = AccountRules(), scenario: CostScenario = COST_SCENARIOS["stress_2x"],
+    start_ts: Optional[pd.Timestamp] = None, end_ts: Optional[pd.Timestamp] = None,
+) -> BacktestResult:
+    """Replay the exact base-run entry bars and lot sizes under a harsher cost scenario."""
+    fill_map = {int(df.index.get_loc(pd.Timestamp(t.entry_time))): t.lots for t in base_res.trades}
+    return simulate_single(
+        df, spec, timeframe, base_res.strategy, sig, htf_frames, rules, scenario,
+        start_ts=start_ts, end_ts=end_ts, forced_fills=fill_map,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -797,13 +868,16 @@ def purged_walk_forward_splits(
     return splits
 
 
-def deflated_sharpe_ratio(returns: Sequence[float], n_trials: int, annual_factor: float = 252.0) -> float:
+def deflated_sharpe_ratio(
+    returns: Sequence[float], n_trials: int, annual_factor: float = 252.0,
+    trial_sr_std: Optional[float] = None,
+) -> float:
     r = np.asarray(returns, dtype=float)
     r = r[np.isfinite(r)]
     t = len(r)
     if t < 10 or np.std(r, ddof=1) == 0:
         return 0.0
-    sr = np.mean(r) / np.std(r, ddof=1)
+    sr = float(np.mean(r) / np.std(r, ddof=1))
     skew, kurt = float(sp_stats.skew(r)), float(sp_stats.kurtosis(r, fisher=False))
     m = max(1, int(n_trials))
     if m == 1:
@@ -811,18 +885,20 @@ def deflated_sharpe_ratio(returns: Sequence[float], n_trials: int, annual_factor
     else:
         euler = 0.5772156649
         z1, z2 = sp_stats.norm.ppf(1.0 - 1.0 / m), sp_stats.norm.ppf(1.0 - 1.0 / (m * math.e))
-        sr_star = ((1.0 - euler) * z1 + euler * z2) / math.sqrt(max(1, t - 1))
+        sr_std = (1.0 / math.sqrt(max(1, t - 1))) if trial_sr_std is None else float(trial_sr_std)
+        sr_star = sr_std * ((1.0 - euler) * z1 + euler * z2)
     denom_sq = 1.0 - skew * sr + ((kurt - 1.0) / 4.0) * (sr ** 2)
     return float(sp_stats.norm.cdf(((sr - sr_star) * math.sqrt(t - 1)) / math.sqrt(denom_sq))) if denom_sq > 0 else 0.0
 
 
 def adjust_pvalues_bonferroni(pvals: Sequence[float]) -> List[float]:
     m = len(pvals)
-    return [min(1.0, float(p) * m) for p in pvals]
+    return [min(1.0, max(0.0, float(p)) * m) if math.isfinite(float(p)) else 1.0 for p in pvals]
 
 
 def adjust_pvalues_bhy(pvals: Sequence[float]) -> List[float]:
     p = np.asarray(pvals, dtype=float)
+    p = np.where(np.isfinite(p), np.clip(p, 0.0, 1.0), 1.0)
     m = len(p)
     if m == 0:
         return []
@@ -898,7 +974,7 @@ def summarize_backtest(
     regime_net: Dict[str, float] = {}
     for t in res.trades:
         regime_net[t.stage] = round(regime_net.get(t.stage, 0.0) + t.net_usd, 2)
-    verdict, reason = assign_verdict(n, float(nets.sum()), pf, mean_r, res.max_dd_pct, dsr, p_ttest, stress_net_usd, plateau_pass_frac)
+    verdict, reason = assign_verdict(n, float(nets.sum()), pf, mean_r, res.max_dd_pct, dsr, p_boot, stress_net_usd, plateau_pass_frac)
     return dict(
         symbol=res.symbol, timeframe=res.timeframe, strategy=res.strategy, scenario=res.scenario,
         n_trades=n, win_rate=round(100.0 * float((nets > 0).mean()), 2), profit_factor=round(pf, 3),
@@ -914,13 +990,18 @@ def summarize_backtest(
 def parameter_plateau_fraction(
     df: pd.DataFrame, spec: InstrumentSpec, timeframe: str, strategy_key: str, param_grid: Sequence[dict],
     htf_frames: Optional[Dict[str, pd.DataFrame]] = None, rules: AccountRules = AccountRules(),
-    scenario: CostScenario = COST_SCENARIOS["stress_2x"],
+    scenario: CostScenario = COST_SCENARIOS["stress_2x"], events: Optional[Sequence[dict]] = None,
+    covered_currencies: Optional[Iterable[str]] = None, start_ts: Optional[pd.Timestamp] = None,
+    end_ts: Optional[pd.Timestamp] = None,
 ) -> float:
     if not param_grid:
         return 0.0
     fn = STRATEGY_REGISTRY[strategy_key]
     return sum(
-        len((r := simulate_single(df, spec, timeframe, strategy_key, fn(df, spec, timeframe, htf_frames or {}, **p), htf_frames, rules, scenario)).trades) > 0
+        len((r := simulate_single(
+            df, spec, timeframe, strategy_key, fn(df, spec, timeframe, htf_frames or {}, **p),
+            htf_frames, rules, scenario, events, covered_currencies, start_ts, end_ts,
+        )).trades) > 0
         and (r.end_balance - rules.size) > 0
         for p in param_grid
     ) / len(param_grid)
@@ -939,14 +1020,14 @@ def run_experiment_matrix(
         for strat_key, params, grid in configs:
             sig = STRATEGY_REGISTRY[strat_key](df, spec, tf, htf, **params)
             rb = simulate_single(df, spec, tf, strat_key, sig, htf, rules, COST_SCENARIOS["base"], events, covered_currencies, oos_split_ts)
-            r2 = simulate_single(df, spec, tf, strat_key, sig, htf, rules, COST_SCENARIOS["stress_2x"], events, covered_currencies, oos_split_ts)
-            r3 = simulate_single(df, spec, tf, strat_key, sig, htf, rules, COST_SCENARIOS["stress_3x_news"], events, covered_currencies, oos_split_ts)
-            pf = parameter_plateau_fraction(df, spec, tf, strat_key, grid, htf, rules, COST_SCENARIOS["stress_2x"]) if grid else None
+            r2 = replay_stress_on_base_fills(rb, df, spec, tf, sig, htf, rules, COST_SCENARIOS["stress_2x"], oos_split_ts)
+            r3 = replay_stress_on_base_fills(rb, df, spec, tf, sig, htf, rules, COST_SCENARIOS["stress_3x_news"], oos_split_ts)
+            pf = parameter_plateau_fraction(df, spec, tf, strat_key, grid, htf, rules, COST_SCENARIOS["stress_2x"], events, covered_currencies, oos_split_ts) if grid else None
             row = summarize_backtest(rb, m_trials, r2.end_balance - rules.size, pf, spec.trading_days_per_year)
             row["stress_3x_net"] = round(r3.end_balance - rules.size, 2)
             row["params"] = params
             rows.append(row)
-    pvals = [r["p_ttest"] for r in rows]
+    pvals = [r["p_boot_week"] for r in rows]
     for r, pb, pq in zip(rows, adjust_pvalues_bonferroni(pvals), adjust_pvalues_bhy(pvals)):
         r["p_bonf"], r["p_bhy"] = round(pb, 5), round(pq, 5)
         r["verdict"], r["verdict_reason"] = assign_verdict(
@@ -954,7 +1035,12 @@ def run_experiment_matrix(
             r["dsr"], pq, r["stress_2x_net"], r["plateau_frac"],
         )
     payload_hash = hashlib.sha256(
-        json.dumps(dict(rules=asdict(rules), m_trials=m_trials, keys=sorted(f"{s}:{t}" for s, t in datasets)), sort_keys=True).encode()
+        json.dumps(dict(
+            rules=asdict(rules), m_trials=m_trials, oos_split_ts=str(oos_split_ts),
+            configs=[(k, p, list(g)) for k, p, g in configs],
+            scenarios={k: asdict(v) for k, v in COST_SCENARIOS.items()},
+            keys=sorted(f"{s}:{t}" for s, t in datasets),
+        ), sort_keys=True, default=str).encode()
     ).hexdigest()[:16]
     summary = dict(config_hash=payload_hash, m_trials_including_grid=m_trials, account_rules=asdict(rules), rows=rows)
     if output_dir is not None:

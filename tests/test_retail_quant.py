@@ -148,6 +148,10 @@ def test_sizing_modes_carver_calendar_and_no_round_up():
     assert rqe.compute_overnight_swap_usd(EURUSD, 1, wed, thu, 1.1, 100_000, rqe.COST_SCENARIOS["base"]) == pytest.approx(3 * rqe.compute_overnight_swap_usd(EURUSD, 1, thu, fri, 1.1, 100_000, rqe.COST_SCENARIOS["base"]))
     assert rqe.compute_overnight_swap_usd(SPX500, 1, fri, sat, 5000.0, 1.0, rqe.COST_SCENARIOS["base"]) == pytest.approx(3 * rqe.compute_overnight_swap_usd(SPX500, 1, thu, fri, 5000.0, 1.0, rqe.COST_SCENARIOS["base"]))
     assert rqe.compute_overnight_swap_usd(BTCUSD, 1, wed, thu, 90_000.0, 1.0, rqe.COST_SCENARIOS["base"]) == pytest.approx(rqe.compute_overnight_swap_usd(BTCUSD, 1, thu, fri, 90_000.0, 1.0, rqe.COST_SCENARIOS["base"]))
+    # Full week Mon->Mon FX charges 7 nights (not 9); Fri->Mon index charges 3 (not 5)
+    mon, next_mon = pd.Timestamp("2026-01-05", tz="UTC"), pd.Timestamp("2026-01-12", tz="UTC")
+    assert rqe.compute_overnight_swap_usd(EURUSD, 1, mon, next_mon, 1.1, 100_000, rqe.COST_SCENARIOS["base"]) == pytest.approx(7 * rqe.compute_overnight_swap_usd(EURUSD, 1, thu, fri, 1.1, 100_000, rqe.COST_SCENARIOS["base"]))
+    assert rqe.compute_overnight_swap_usd(SPX500, 1, fri, next_mon, 5000.0, 1.0, rqe.COST_SCENARIOS["base"]) == pytest.approx(3 * rqe.compute_overnight_swap_usd(SPX500, 1, thu, fri, 5000.0, 1.0, rqe.COST_SCENARIOS["base"]))
 
 
 def test_gap_through_stop_triggers_daily_dd_breach():
@@ -226,3 +230,39 @@ def test_close_confirmed_eliminates_amb_drop_bias():
     sig_pardo = rqe.gen_pardo_momentum_surge(df, spec, "H1", {})
     assert sig_pardo.ambiguous.size == 0
     assert not sig_pardo.is_resting_intrabar
+
+
+def test_p1_shortlist_registry_spread_floor_stress_replay_and_null_seed():
+    import json
+    from pathlib import Path
+
+    # #1: forward_watch_shortlist.json params must NOT crash STRATEGY_REGISTRY with TypeError
+    sl = json.loads(Path("forward_watch_shortlist.json").read_text(encoding="utf-8"))
+    df = _synth_ohlcv(260, "1h", seed=505, start_px=20000.0, vol=20.0, spread_pts=0.0)
+    df = df[df.index.dayofweek < 5]
+    ndx = rqe.InstrumentSpec("NDX100", "equity_indices", 0.1, 0.1, 1.0, 0.1, 0.1, 50.0, 5.0, 1.0)
+    for leg in sl["primary_legs"]:
+        spec = rqe.default_instrument_spec(leg["symbol"], leg["asset_class"])
+        sig = rqe.STRATEGY_REGISTRY[leg["strategy"]](df, spec, leg["timeframe"], {}, **leg["params"])
+        assert len(sig.side) == len(df)
+    with pytest.raises(ValueError):
+        rqe.STRATEGY_REGISTRY["RASCHKE_IDNR4"](df, ndx, "H1", {}, mode="hv_squeeze")
+
+    # #2: replay_stress_on_base_fills keeps exact base trade count and stress_2x <= base
+    assert rqe.COST_SCENARIOS["stress_2x"].swap_mult == 2.0
+    sig_r = rqe.gen_random_null(df, ndx, "H1", {}, prob=0.10, seed=11)
+    rb = rqe.simulate_single(df, ndx, "H1", "NULL_RANDOM", sig_r, rules=rqe.AccountRules(use_carver_cap=False))
+    r2 = rqe.replay_stress_on_base_fills(rb, df, ndx, "H1", sig_r, rules=rqe.AccountRules(use_carver_cap=False), scenario=rqe.COST_SCENARIOS["stress_2x"])
+    assert len(r2.trades) == len(rb.trades) and r2.end_balance <= rb.end_balance + 1e-9
+
+    # #3: Spread==0 uses realistic symbol/asset spread floor (1.8 pts NDX100, 1.2 pips FX)
+    assert rqe.spread_floor_price(ndx) == pytest.approx(1.8)
+    assert rqe.spread_floor_price(EURUSD) == pytest.approx(0.00012)
+
+    # #5: Non-crypto daily_returns excludes Sat/Sun zero-padding rows
+    assert all(d.weekday() < 5 for d in rb.daily_returns.index)
+
+    # #7: Independent per-symbol NULL_RANDOM seeds
+    s_a = rqe.gen_random_null(df, ndx, "H1", {}, prob=0.10, seed=20261225)
+    s_b = rqe.gen_random_null(df, SPX500, "H1", {}, prob=0.10, seed=20261225)
+    assert not np.array_equal(s_a.side, s_b.side)

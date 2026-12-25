@@ -1,37 +1,39 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "status": "paper_watch_only",
   "auto_live_trading": false,
   "freeze_date_utc": "2026-12-25",
   "holdout_start_utc": "2026-12-01",
   "execution_mode": "close_confirmed",
   "notes": [
-    "Derived from a 100% causal, zero-amb-drop sweep across 41 MT5 CFD instruments on M15, H1, and D1 (1,560 cells).",
-    "2025 (IS) and Jan-Nov 2026 (OOS) are historical research sets. Real out-of-sample verification starts strictly after 2026-11-30.",
-    "Freeze parameters verbatim during forward paper watch. Do NOT retune mid-batch or risk live capital until >= 30-50 closed forward occurrences survive real broker spread, slippage, and swap costs."
+    "Updated after applying all 8 P1 engine fixes: STRATEGY_REGISTRY mode wrapper, fixed-fill stress_2x with swap_mult=2.0, realistic asset/symbol spread floors, weekend-safe swap counting, business-day daily_returns for non-crypto, p_boot_week wired into verdicts/BHY, OOS-scoped plateau fraction, short Ask rollover anchor & fee/swap in eq_low, and per-symbol NULL_RANDOM seeds.",
+    "Deduplicated to 2 uncorrelated primary legs (NDX100 H1 + GBPUSD D1). Removed GBPCAD D1 after realistic 1.2-pip spread + swap fixed-fill 2x stress flipped negative (-$17.60, meanR=-0.066).",
+    "2025 and Jan-Nov 2026 are historical research data; real forward verification starts strictly post-2026-11-30. Zero mid-batch parameter changes allowed."
   ],
-  "rejection_criteria": {
-    "min_forward_trades": 30,
-    "require_positive_net_after_real_costs": true,
-    "require_positive_at_2x_cost_stress": true,
-    "max_drawdown_pct": 5.0
-  },
-  "primary_survivors_all_4_gates": [
+  "primary_legs": [
     {
       "symbol": "NDX100",
       "asset_class": "equity_indices",
       "timeframe": "H1",
       "strategy": "RASCHKE_HV_SQUEEZE",
       "params": {"mode": "hv_squeeze", "hv_ratio": 0.50, "nr_window": 4, "max_bars": 4, "rr": 0.0, "execution_mode": "close_confirmed"},
-      "research_ref": {"n_2026": 226, "pf_2026": 1.527, "net_2025": 44.58, "net_2026": 112.40, "net_2026_2x": 102.02, "long_2026": 33.08, "short_2026": 79.32, "max_dd_pct": 0.46}
-    },
-    {
-      "symbol": "NDX100",
-      "asset_class": "equity_indices",
-      "timeframe": "H1",
-      "strategy": "RASCHKE_IDNR4",
-      "params": {"mode": "id_nr4", "nr_window": 4, "max_bars": 4, "rr": 0.0, "execution_mode": "close_confirmed"},
-      "research_ref": {"n_2026": 278, "pf_2026": 1.380, "net_2025": 32.92, "net_2026": 113.26, "net_2026_2x": 101.24, "long_2026": 55.39, "short_2026": 57.87, "max_dd_pct": 0.75}
+      "session_filter_utc": {"enabled": true, "hours_inclusive_start": 7, "hours_exclusive_end": 20, "label": "London+NY liquid window (07-20 UTC)"},
+      "realistic_cost_ref_p1": {
+        "spread_floor_price": 1.8,
+        "swap_mode": "interest_pct",
+        "is_2025": {"n": 203, "pf": 1.07, "net": 14.09, "net_2x_fixed": -1.75, "mean_r": 0.057, "max_dd_pct": 0.74, "p_boot_week": 0.381},
+        "oos_2026": {"n": 172, "pf": 1.74, "net": 115.63, "net_2x_fixed": 101.47, "mean_r": 0.274, "max_dd_pct": 0.32, "long_net": 29.4, "short_net": 86.3, "p_boot_week": 0.016, "null_50seed_pct": 92}
+      },
+      "kill_switches": {
+        "min_smoke_trades": 50,
+        "max_dd_auto_pause_pct": 1.4,
+        "max_dd_auto_pause_usd_5k": 70.0,
+        "cum_r_retire_floor": {"n30": -5.7, "n50": -5.1, "n100": -1.4},
+        "max_mean_cost_pts_per_trade": 2.5,
+        "min_live_pilot_trades": 150,
+        "min_live_pilot_cum_r": 10.0,
+        "max_p_boot_week": 0.05
+      }
     },
     {
       "symbol": "GBPUSD",
@@ -39,42 +41,33 @@
       "timeframe": "D1",
       "strategy": "GRIMES_FT",
       "params": {"lookback": 120, "rr": 2.0, "stop_buffer_atr": 0.0, "htf_mode": "none"},
-      "research_ref": {"n_2026": 40, "pf_2026": 1.708, "net_2025": 118.24, "net_2026": 105.67, "net_2026_2x": 98.04, "long_2026": 59.67, "short_2026": 46.00, "max_dd_pct": 1.23}
-    },
-    {
-      "symbol": "NDX100",
-      "asset_class": "equity_indices",
-      "timeframe": "H1",
-      "strategy": "RASCHKE_HV_SQUEEZE",
-      "params": {"mode": "hv_squeeze", "hv_ratio": 0.50, "nr_window": 4, "max_bars": 8, "rr": 0.0, "execution_mode": "close_confirmed"},
-      "research_ref": {"n_2026": 195, "pf_2026": 1.425, "net_2025": 68.16, "net_2026": 100.96, "net_2026_2x": 90.19, "long_2026": 43.09, "short_2026": 57.87, "max_dd_pct": 0.48}
-    },
-    {
-      "symbol": "NDX100",
-      "asset_class": "equity_indices",
-      "timeframe": "H1",
-      "strategy": "RASCHKE_IDNR4",
-      "params": {"mode": "id_nr4", "nr_window": 4, "max_bars": 8, "rr": 0.0, "execution_mode": "close_confirmed"},
-      "research_ref": {"n_2026": 251, "pf_2026": 1.165, "net_2025": 30.54, "net_2026": 62.48, "net_2026_2x": 50.53, "long_2026": 36.50, "short_2026": 25.98, "max_dd_pct": 1.07}
-    },
-    {
-      "symbol": "GBPCAD",
-      "asset_class": "forex",
-      "timeframe": "D1",
-      "strategy": "GRIMES_FT",
-      "params": {"lookback": 120, "rr": 2.0, "stop_buffer_atr": 0.0, "htf_mode": "none"},
-      "research_ref": {"n_2026": 37, "pf_2026": 1.158, "net_2025": 30.72, "net_2026": 27.76, "net_2026_2x": 17.24, "long_2026": 22.20, "short_2026": 5.56, "max_dd_pct": 1.51}
+      "realistic_cost_ref_p1": {
+        "spread_floor_price": 0.00012,
+        "point_usd": 100000.0,
+        "swap_mode": "points",
+        "swap_pts_per_night": -5.0,
+        "is_2025": {"n": 47, "net": 112.70},
+        "oos_2026": {"n": 40, "pf": 1.62, "net": 94.84, "net_2x_fixed": 76.36, "mean_r": 0.207, "p_boot_week": 0.100}
+      },
+      "kill_switches": {
+        "min_smoke_trades": 20,
+        "max_dd_auto_pause_pct": 3.7,
+        "max_dd_auto_pause_usd_5k": 185.0,
+        "cum_r_retire_floor": {"n20": -5.6, "n30": -5.7, "n50": -5.1},
+        "max_mean_cost_usd_at_001_lot": 1.20,
+        "min_live_pilot_trades": 60,
+        "require_2x_real_cost_positive": true
+      }
     }
   ],
-  "secondary_cluster_observe_only": [
-    {"symbol": "GBPCHF", "timeframe": "D1", "strategy": "GRIMES_FT", "params": {"lookback": 120, "rr": 2.0, "stop_buffer_atr": 0.0, "htf_mode": "none"}},
-    {"symbol": "GBPAUD", "timeframe": "D1", "strategy": "GRIMES_FT", "params": {"lookback": 120, "rr": 2.0, "stop_buffer_atr": 0.0, "htf_mode": "none"}},
-    {"symbol": "GER40",  "timeframe": "D1", "strategy": "GRIMES_FT", "params": {"lookback": 120, "rr": 1.0, "stop_buffer_atr": 0.0, "htf_mode": "none"}},
-    {"symbol": "DJI30",  "timeframe": "D1", "strategy": "GRIMES_FT", "params": {"lookback": 120, "rr": 1.0, "stop_buffer_atr": 0.0, "htf_mode": "none"}},
-    {"symbol": "DJI30",  "timeframe": "H1", "strategy": "RASCHKE_HV_SQUEEZE", "params": {"mode": "hv_squeeze", "hv_ratio": 0.50, "nr_window": 4, "max_bars": 8, "rr": 0.0, "execution_mode": "close_confirmed"}}
+  "retired_after_p1_audit": [
+    {"symbol": "GBPCAD", "timeframe": "D1", "strategy": "GRIMES_FT", "reason": "Failed fixed-fill 2x stress under 1.2-pip spread + swaps (-$16.82 in 2025, -$17.60 in 2026, meanR=-0.066)."},
+    {"symbol": "NDX100_H1_OVERLAP", "reason": "IDNR4_4, IDNR4_8, and HV_SQZ_8 overlap heavily with HV_SQZ_4 on the same series; deduplicated to avoid 4x US tech beta concentration."},
+    {"symbol": "M15_H1_FOREX", "reason": "0/322 M15 and 0/322 H1 FX cells positive at 2x cost due to spread-to-ATR drag."}
   ],
   "caveats": [
-    "True CME exchange FX/index futures (6E, 6B, ES, NQ) were not available locally; results reflect MT5 CFD history only.",
-    "M15 forex (0/322 positive at 2x cost) and H1 forex (0/322 positive at 2x cost) are excluded from the forward watch list due to spread-to-ATR drag."
+    "Neither leg is proven profitable for live capital yet. Both are paper-watch-only pending live FundingPips tick_value, spread, slippage, and swap verification.",
+    "True CME exchange futures (6E, 6B, ES, NQ) were not available locally; results reflect MT5 CFD history only.",
+    "Existing alpha_lab/watchlist.json remains unchanged to preserve tests/test_paper_watch.py."
   ]
 }
