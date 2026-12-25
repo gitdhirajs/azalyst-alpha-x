@@ -178,7 +178,10 @@ def resample_causal(df: pd.DataFrame, src_tf: str, dst_tf: str, require_full_buc
     if dst_m == src_m:
         return df.copy()
     rule = f"{dst_m}min" if dst_m < 1440 else "1D"
-    grp = df.resample(rule, label="left", closed="left", origin="epoch")
+    resample_kw = dict(label="left", closed="left")
+    if dst_m < 1440:
+        resample_kw["origin"] = "epoch"
+    grp = df.resample(rule, **resample_kw)
     agg_spec = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
     if "Volume" in df.columns:
         agg_spec["Volume"] = "sum"
@@ -187,8 +190,8 @@ def resample_causal(df: pd.DataFrame, src_tf: str, dst_tf: str, require_full_buc
     res = grp.agg(agg_spec).dropna(subset=OHLC_COLS)
     if require_full_bucket:
         counts = grp["Close"].count().reindex(res.index)
-        first_t = df.index.to_series().resample(rule, label="left", closed="left", origin="epoch").first().reindex(res.index)
-        last_t = df.index.to_series().resample(rule, label="left", closed="left", origin="epoch").last().reindex(res.index)
+        first_t = df.index.to_series().resample(rule, **resample_kw).first().reindex(res.index)
+        last_t = df.index.to_series().resample(rule, **resample_kw).last().reindex(res.index)
         res = res.loc[(counts == (dst_m // src_m)) & ((last_t - first_t) == pd.Timedelta(minutes=dst_m - src_m))].copy()
     return res
 
@@ -468,6 +471,7 @@ def gen_grimes_failure_test(
 def gen_raschke_id_nr4(
     df: pd.DataFrame, spec: InstrumentSpec, timeframe: str, htf_frames: Dict[str, pd.DataFrame],
     rr: float = 0.0, max_bars: int = 4, mode: str = "id_nr4", hv_ratio: float = 0.50, nr_window: int = 4,
+    execution_mode: str = "close_confirmed",
 ) -> RawSignals:
     h, l, c = df["High"], df["Low"], df["Close"]
     rng = h - l
@@ -482,6 +486,16 @@ def gen_raschke_id_nr4(
         raise ValueError(f"Unknown mode {mode}")
     ok = cond.shift(1).eq(True).to_numpy()
     up, dn = (h.shift(1) + spec.tick_size).to_numpy(float), (l.shift(1) - spec.tick_size).to_numpy(float)
+    if execution_mode == "close_confirmed":
+        bc = c.to_numpy(float)
+        sig_t = np.where(ok & (bc >= up), 1.0, np.where(ok & (bc <= dn), -1.0, 0.0))
+        sl_t = np.where(sig_t > 0, dn, np.where(sig_t < 0, up, np.nan))
+        return RawSignals(
+            np.r_[0.0, sig_t[:-1]], np.full(len(df), np.nan), np.r_[np.nan, sl_t[:-1]],
+            rr, np.zeros(len(df)), max_bars=max_bars,
+        )
+    if execution_mode != "intrabar_amb_drop":
+        raise ValueError(f"Unknown execution_mode {execution_mode!r}")
     bh, bl, bo = h.to_numpy(float), l.to_numpy(float), df["Open"].to_numpy(float)
     hit_u, hit_d = ok & (bh >= up), ok & (bl <= dn)
     amb = hit_u & hit_d
@@ -506,11 +520,21 @@ def gen_raschke_roc2(
 def gen_pardo_momentum_surge(
     df: pd.DataFrame, spec: InstrumentSpec, timeframe: str, htf_frames: Dict[str, pd.DataFrame],
     k_up: float = 0.55, k_dn: float = 0.75, range_n: int = 3, stop_atr: float = 2.0,
+    execution_mode: str = "close_confirmed",
 ) -> RawSignals:
     mean_r = (df["High"] - df["Low"]).rolling(range_n).mean().shift(1).to_numpy(float)
     prev_c = df["Close"].shift(1).to_numpy(float)
     prev_atr = atr(df, 14).shift(1).to_numpy(float)
     up, dn = prev_c + k_up * mean_r, prev_c - k_dn * mean_r
+    if execution_mode == "close_confirmed":
+        bc = df["Close"].to_numpy(float)
+        sig_t = np.where(bc >= up, 1.0, np.where(bc <= dn, -1.0, 0.0))
+        side = np.r_[0.0, sig_t[:-1]]
+        atr_shift = np.r_[np.nan, atr(df, 14).to_numpy(float)[:-1]]
+        stop = np.where(side != 0, df["Open"].to_numpy(float) - side * stop_atr * atr_shift, np.nan)
+        return RawSignals(side, np.full(len(df), np.nan), stop, 0.0, np.r_[0.0, side[:-1]])
+    if execution_mode != "intrabar_amb_drop":
+        raise ValueError(f"Unknown execution_mode {execution_mode!r}")
     bh, bl, bo = df["High"].to_numpy(float), df["Low"].to_numpy(float), df["Open"].to_numpy(float)
     hit_u, hit_d = bh >= up, bl <= dn
     amb = hit_u & hit_d
@@ -523,6 +547,7 @@ def gen_pardo_momentum_surge(
 def gen_lien_round_level(
     df: pd.DataFrame, spec: InstrumentSpec, timeframe: str, htf_frames: Dict[str, pd.DataFrame],
     atr_stretch: float = 1.5, offset_pips: float = 5.0, stop_pips: float = 20.0, rr: float = 2.0,
+    execution_mode: str = "close_confirmed",
 ) -> RawSignals:
     pip = spec.pip_size
     step = 100.0 * pip
@@ -532,6 +557,18 @@ def gen_lien_round_level(
     u, d = np.floor(p / step) * step - offset_pips * pip, np.ceil(p / step) * step + offset_pips * pip
     bo, bh, bl = df["Open"].to_numpy(float), df["High"].to_numpy(float), df["Low"].to_numpy(float)
     buy, sell = (p < sma20 - atr_stretch * a14) & (bl <= u), (p > sma20 + atr_stretch * a14) & (bh >= d)
+    if execution_mode == "close_confirmed":
+        bc = df["Close"].to_numpy(float)
+        raw_t = np.where((p < sma20 - atr_stretch * a14) & (bl <= u) & (bc >= u), 1.0,
+                         np.where((p > sma20 + atr_stretch * a14) & (bh >= d) & (bc <= d), -1.0, 0.0))
+        bucket = df.index.floor(f"{ALLOWED_TIMEFRAMES[timeframe]}min")
+        attempts = pd.Series(raw_t != 0, index=df.index).groupby(bucket).cumsum().to_numpy()
+        sig_t = np.where(attempts == 1, raw_t, 0.0)
+        side = np.r_[0.0, sig_t[:-1]]
+        stop = np.where(side != 0, bo - side * stop_pips * pip, np.nan)
+        return RawSignals(side, np.full(len(df), np.nan), stop, rr, np.zeros(len(df)), session_exit=True)
+    if execution_mode != "intrabar_amb_drop":
+        raise ValueError(f"Unknown execution_mode {execution_mode!r}")
     amb = buy & sell
     side = np.where(amb, 0.0, buy.astype(float) - sell.astype(float))
     bucket = df.index.floor(f"{ALLOWED_TIMEFRAMES[timeframe]}min")

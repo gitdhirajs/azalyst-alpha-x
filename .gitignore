@@ -29,6 +29,7 @@ output/
 # Allow only reviewed JSON data paths
 *.json
 !/master_rules.json
+!/forward_watch_shortlist.json
 !/instruments.json
 !/alpha_lab/watchlist.json
 !/profile.json

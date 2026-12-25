@@ -213,3 +213,16 @@ def test_matrix_runner_end_to_end_outputs(tmp_path):
     assert out["m_trials_including_grid"] == 14 and len(out["rows"]) == 6
     assert (tmp_path / "verdicts.json").exists() and (tmp_path / "results.csv").exists()
     assert "Total trials (incl. plateau grid): **14**" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+def test_close_confirmed_eliminates_amb_drop_bias():
+    df = _synth_ohlcv(2500, "1h", seed=404, start_px=20000.0, vol=15.0, drift=0.0, spread_pts=2.0)
+    spec = rqe.InstrumentSpec("NDX100", "equity_indices", 0.1, 0.1, 1.0, 0.1, 0.1, 50.0, 5.0, 1.0)
+    sig_causal = rqe.gen_raschke_id_nr4(df, spec, "H1", {}, mode="id_nr4")
+    assert sig_causal.ambiguous.size == 0
+    assert not sig_causal.is_resting_intrabar
+    res_causal = rqe.simulate_single(df, spec, "H1", "IDNR4_CAUSAL", sig_causal, rules=rqe.AccountRules(use_carver_cap=False))
+    assert res_causal.counts["ambiguous"] == 0
+    sig_pardo = rqe.gen_pardo_momentum_surge(df, spec, "H1", {})
+    assert sig_pardo.ambiguous.size == 0
+    assert not sig_pardo.is_resting_intrabar
