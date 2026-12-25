@@ -257,7 +257,7 @@ def pardo_prom(
 
 def pardo_wfe_pct(annualized_oos: float, annualized_is: float) -> float:
     """PARDO_CH11_R01: Walk-Forward Efficiency %."""
-    if annualized_is == 0:
+    if annualized_is <= 0:
         return 0.0
     return (annualized_oos / annualized_is) * 100.0
 

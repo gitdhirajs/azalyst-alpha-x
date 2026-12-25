@@ -77,6 +77,8 @@ def render_scanner_card(
     sig = signals[0] if signals else None
     fmt = lambda p: f"{p:.{digits}f}"
     state = "WATCH  /  " + sig.direction if sig else "NO NEW SETUP"
+    if sig and guard.get("confirmed"):
+        state = "CONFIRMED BUY" if sig.direction=="LONG" else "CONFIRMED SELL"
     tint = (UP if sig.direction == "LONG" else DN) if sig else SUB
     write(40, 35, "AZALYST   /   ALPHA X", 21, UP, True)
     write(1360, 35, data_source, 20, GOLD, True, "rm", 735)

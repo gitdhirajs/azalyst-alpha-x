@@ -22,8 +22,12 @@ def doubles(b, f):
     z = ((p < m - 1.5 * v) & (b.l <= u)).astype(int) - (
         (p > m + 1.5 * v) & (b.h >= d)
     ).astype(int)
-    used = pd.Series(z != 0).groupby(b.idx.floor("10min")).cumcount()
-    z[used.eq(1).to_numpy() & np.roll(z != 0, 1)] = 0
+    fired_in_bucket = (
+        pd.Series((z != 0).astype(int), index=b.idx)
+        .groupby(b.idx.floor("10min"))
+        .cumsum()
+    )
+    z[(z != 0) & (fired_in_bucket.to_numpy() > 1)] = 0
     px = pick(z, np.minimum(b.o, u), np.maximum(b.o, d))
     b.sim(
         "LIEN_S02.M10",

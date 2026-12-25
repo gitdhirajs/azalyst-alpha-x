@@ -127,7 +127,8 @@ def check_bad_tick_spike(df_returns, max_price_spike: float = 8.0) -> bool:
         return False
     med = float(abs_ret.iloc[:-1].median())
     if med <= 0:
-        return bool(abs_ret.iloc[-1] > 0)
+        floor = max(float(abs_ret.iloc[:-1].quantile(0.95)), 1e-6)
+        return bool(float(abs_ret.iloc[-1]) > max_price_spike * floor)
     return bool(float(abs_ret.iloc[-1]) > max_price_spike * med)
 
 
@@ -405,7 +406,7 @@ def assess(
             10
             if asset in ("forex", "precious_metals")
             else (
-                0.0004 * max(mid, signal.entry) * q["contract"]
+                0.0004 * max(mid, signal.entry) * q["point_usd"]
                 if asset == "crypto"
                 else 0
             )

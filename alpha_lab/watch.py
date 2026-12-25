@@ -179,7 +179,8 @@ def analyse(s, tf, key, frame, quote, digits, tick, intraday=None):
             status="INVALID", note="The new bar opened beyond the reference stop. Skip."
         )
         return result
-    target = None if key == "RASCHKE_S05" else p + 2 * (p - sl)
+    rr = 1.0 if key in ("GRIMES_S01", "GRIMES_S10") else 2.0
+    target = None if key == "RASCHKE_S05" else p + rr * (p - sl)
     stop_hit = current.low <= sl if side > 0 else current.high >= sl
     target_hit = (
         False

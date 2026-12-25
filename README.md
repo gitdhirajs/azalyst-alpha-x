@@ -14,11 +14,11 @@
 
 | Mode | Input and coverage | What appears |
 | --- | --- | --- |
-| [Oracle and Discord](#oracle-linux-and-discord) | Yahoo reference prices, 41 instruments, M15 setup with higher-timeframe checks | A directional **WATCH** for manual review. The chart shows the market stage, supporting evidence and conditions for related patterns. |
+| [Oracle and Discord](#oracle-linux-and-discord) | 41 instruments, completed broker M15 candles and H1/H4 checks | A tagged **CONFIRMED BUY** or **CONFIRMED SELL** with chart for manual review. All other results stay local. |
 | [Local Windows paper watch](alpha_lab/README.md#current-paper-watch) | FundingPips MT5, eight instrument and model combinations across six instruments, M30, H1 and D1 | A local dashboard and a sound when a new qualifying paper event appears after startup. |
 | [Historical research](alpha_lab/README.md) | Private MT5 history and strategy records | Independent replays, evaluation scenarios and an offline chart explorer. |
 
-**A WATCH does not turn into a confirmed BUY or SELL.** The Discord scanner has no automatic confirmation stage. The Windows monitor marks a completed pattern as `MATCH`, a crossed reference level as `TOUCHED` and a rejected size as `BLOCKED`. It does not verify open exposure, the remaining drawdown budget or news. Neither scanner places trades.
+**Confirmation describes a closed-bar setup.** Discord requires a fresh MT5 failure test, matching H1 and H4 Impulse colors, clear news and successful account and minimum-size checks. A neutral higher timeframe keeps the result at WATCH. The Windows monitor marks a completed pattern as `MATCH`, a crossed reference level as `TOUCHED` and a rejected size as `BLOCKED`. It does not verify open exposure, the remaining drawdown budget or news. Neither scanner places trades.
 
 To open the Windows dashboard, install the requirements below, open your FundingPips USD terminal and double-click [Start Alpha X.cmd](Start%20Alpha%20X.cmd). Leave its window open for minute-by-minute updates. Press Ctrl+C to stop. The [bundled watchlist](alpha_lab/watchlist.json) is for paper observation. Books, MT5 histories, account snapshots and generated results stay local.
 
@@ -50,7 +50,7 @@ The tests run offline. The preview needs network access for quotes and the calen
 | Write to a separate output directory | `python run_scanner.py --reference --out output/trial` |
 | Show every option | `python run_scanner.py --help` |
 
-Only `--send` enables delivery. Combining it with `--preview` **can still publish qualifying watches**. Keep it off during testing.
+Only `--send` enables delivery. It cannot be combined with `--preview` or `--reference`. Yahoo reference results always stay local.
 
 ## How a watch works
 
@@ -64,8 +64,8 @@ flowchart TD
   E -->|No| C
   E -->|Yes| F[Add chart context and account checks]
   F --> G[Render watch card]
-  G --> H{Send enabled and key new?}
-  H -->|Yes| I[Post to Discord and store receipt]
+  G --> H{Broker setup confirmed, send enabled and key new?}
+  H -->|Yes| I[Tag one user and store delivery receipt]
   H -->|No| C
 ```
 
@@ -158,14 +158,16 @@ Each contract needs `timestamp`, `bid`, `ask`, `margin`, `step`, `min_lot`, `max
 
 ## Oracle Linux and Discord
 
-Run the [launcher](run.sh) on a Linux VM with the project virtual environment already installed. It uses Yahoo reference prices and **enables Discord delivery**. Dry-run the CLI first. Use a private configuration directory outside the checkout.
+The [launcher](run.sh) enables confirmed-only Discord delivery. Run the CLI without `--send` to test. Use a private configuration directory outside the checkout.
 
 ```sh
 install -d -m 700 "$HOME/.config/azalyst-alpha-x"
 umask 077
 ```
 
-Store the Discord webhook URL in `~/.config/azalyst-alpha-x/discord` and the expected snapshot profile identifier in `~/.config/azalyst-alpha-x/profile`. Both are single-line files with mode `600`. Use an empty profile file for reference-only monitoring without an account exporter. The launcher reads both files, then exports `ALPHA_DISCORD_WEBHOOK` and `ALPHA_PROFILE` to the scanner process. Keep secrets out of source control, logs and command history.
+Under `~/.config/azalyst-alpha-x/`, keep the webhook URL in `discord`, the verified profile identifier in `profile`, and the single Discord user ID in `mention`. Use mode 600. The launcher reads the account and candle relay from `broker.json`. The private Windows relay runs two minutes after each M15 close and requires the verified MT5 terminal to be connected and the user logged in. The snapshot includes `frames[symbol][timeframe]` for M15, H1, H4 and D1 with completed bars in UTC epoch seconds, open, high, low, close order. Reference data cannot authorize a post.
+
+The scanner checks the latest M15 bar only. A long requires two green Impulse readings and a short requires two red readings. A fresh account snapshot, no positions or pending orders, a current broker quote, a clear calendar, no spike and successful minimum-lot risk and margin checks are required. The normal reduced risk budget also applies within the $10 ceiling. If checks fail the scanner stays silent. A confirmed alert does not place an order or predict the outcome.
 
 For a checkout at `~/azalyst-alpha-x`, this example runs three minutes after each quarter hour. Use one schedule per installation and a UTC host clock. The lock prevents overlapping runs.
 
@@ -179,7 +181,9 @@ Remove that entry to stop scheduled scans. The repository has no automatic deplo
 
 | Status in `output/last.json` | Meaning |
 | --- | --- |
-| `watch` | A setup passed the alert filters. Check the news and sizing fields separately. |
+| `watch` | Review only. No Discord delivery. |
+| `confirmed` | Closed-bar setup met the confirmation checks. See the delivery receipt for posting status. |
+| `expired` | Data changed or expired before sending. No Discord delivery. |
 | `quiet` | No failure test on the latest decision bar. |
 | `closed_or_stale` | Fewer than 70 M15 bars, gaps in the latest three bars, or a close outside the configured 22-minute freshness window. |
 | `impulse_or_data_veto` | Direction blocked or higher-timeframe history insufficient or stale. |

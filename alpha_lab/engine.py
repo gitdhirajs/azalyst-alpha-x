@@ -233,7 +233,9 @@ class Study:
         trail=None,
     ):
         # An event on a completed signal bar is tradable on the next available bar.
-        ix = self.idx[self.idx.get_indexer(frame.index, method="backfill")]
+        ix_pos = self.idx.get_indexer(frame.index, method="backfill")
+        assert (ix_pos >= 0).all(), "Signal timestamp exceeds dataset end"
+        ix = self.idx[ix_pos]
         assert ix.is_unique
 
         def advance(x):
@@ -436,8 +438,9 @@ class Study:
                         open_exit = True
                         reason = "rule"
                 last = e - int(open_exit)
-                bad = self.l if s == 1 else self.h
-                good = self.h if s == 1 else self.l
+                bid_bad = self.l if s == 1 else self.h
+                bad = self.l if s == 1 else self.h + self.sp
+                good = self.h if s == 1 else self.l + self.sp
 
                 def find(x, start):
                     return start + x.argmax() if x.any() else self.n + 1
@@ -472,7 +475,18 @@ class Study:
                         reason = "target"
                         value = tp
                     if e != win or e == st or e == rev:
-                        value = s * min(s * self.o[e], s * value) if e > j else value
+                        if s == 1:
+                            value = min(self.o[e], value) if e > j else value
+                        else:
+                            # Trigger/level is Ask; convert back to Bid because `cost` adds `self.sp[e]`.
+                            value = (
+                                max(self.o[e], value - self.sp[e])
+                                if e > j
+                                else value - self.sp[e]
+                            )
+                    elif s == -1:
+                        # Convert Ask target trigger back to Bid because `cost` adds `self.sp[e]`.
+                        value -= self.sp[e]
                 free = e + int(not open_exit)
                 # No retrospective range after a stop or open exit. Charge adverse swaps only.
                 carry = 0.0
@@ -494,7 +508,7 @@ class Study:
                     trim = int(r == e and (open_exit or reason in ("stop", "reverse")))
                     worst = min(0.0, (value - p) * s) if r == e else 0.0
                     if r + 1 - trim > k:
-                        ext = bad[k : r + 1 - trim]
+                        ext = bid_bad[k : r + 1 - trim]
                         worst = min(
                             worst, ((ext.min() if s > 0 else ext.max()) - p) * s
                         )

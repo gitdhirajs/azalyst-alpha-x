@@ -5,12 +5,65 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
 import requests
-from data_feed import fetch, UNIVERSE, ROOT
+from data_feed import fetch, UNIVERSE, ROOT, completed, OHLC
 from scanner import context, build_mtf_summary
 from rules_loader import active_library
 from market_stage import market_context
 from card_renderer import render_scanner_card
 from guards import assess, read_snapshot, refresh_calendar
+
+
+def validate_mention():
+    user = os.environ.get("ALPHA_DISCORD_USER_ID", "").strip()
+    if not (user.isascii() and user.isdecimal() and 17 <= len(user) <= 20):
+        raise ValueError("Private Discord user ID required")
+    return user
+
+
+def tagged_payload(body):
+    user = validate_mention()
+    if not body.startswith("**AZALYST ALPHA X  •  ") or not body.splitlines()[
+        0
+    ].endswith(("CONFIRMED BUY**", "CONFIRMED SELL**")):
+        raise ValueError("Only confirmed alerts can be sent")
+    return {
+        "content": f"<@{user}> {body}",
+        "allowed_mentions": {"parse": [], "users": [user]},
+    }
+
+
+def broker_pack(symbol, snapshot, now, folder, reference):
+    if not reference and symbol in snapshot.get("frames", {}):
+        frames = {}
+        for key, mins in [("M15", 15), ("H1", 60), ("H4", 240), ("D1", 1440)]:
+            data = snapshot["frames"][symbol][key]
+            df = pd.DataFrame(data, columns=["time", *OHLC])
+            df.index = pd.to_datetime(df.pop("time"), unit="s", utc=True)
+            frames[key] = completed(df, now, mins)
+        return frames.pop("M15"), frames, "MT5 LIVE  /  " + symbol, None
+    return fetch(symbol, now, folder, reference)
+
+
+def can_confirm(symbol, source, states, sig, guard, account, close, now):
+    if (
+        not sig
+        or source != "MT5 LIVE  /  " + symbol
+        or sig.direction not in ("LONG", "SHORT")
+    ):
+        return False
+    aligned = "GREEN" if sig.direction == "LONG" else "RED"
+    if list(states) != [aligned, aligned] or not guard.get("permitted"):
+        return False
+    if guard["news"] != "CLEAR" or guard["spike"] or guard["dd"] == "DD UNKNOWN":
+        return False
+    if not guard.get("lot") or not 0 < (guard.get("risk") or 0) <= 10:
+        return False
+    return (
+        account.get("busy") is False
+        and 0 <= now.timestamp() - account.get("asof", 0) <= 150
+        and now.timestamp() < account.get("reset_at", 0)
+        and 0 <= (now - close).total_seconds() < 900
+    )
 
 
 def post(hook, body, png):
@@ -20,11 +73,7 @@ def post(hook, body, png):
         r = requests.post(
             hook,
             params={"wait": "true"},
-            data={
-                "payload_json": json.dumps(
-                    {"content": body, "allowed_mentions": {"parse": []}}
-                )
-            },
+            data={"payload_json": json.dumps(tagged_payload(body))},
             files={"files[0]": (png.name, f, "image/png")},
             timeout=(5, 25),
             allow_redirects=False,
@@ -138,6 +187,12 @@ def inspect(symbol, pack, now, cfg, rules, calendar, account, folder, preview=Fa
         if g["news"] == "LOCKED"
         else "watch"
     )
+    confirmed = status == "watch" and can_confirm(
+        symbol, source, states, sig, g, account, close, now
+    )
+    if confirmed:
+        status = "confirmed"
+        g["confirmed"] = True
     market = market_context(df, signals, states, flags, digits, valid_frames)
     result = {
         "market": market,
@@ -150,10 +205,10 @@ def inspect(symbol, pack, now, cfg, rules, calendar, account, folder, preview=Fa
         "states": states,
         "flags": flags,
     }
-    if not preview and status != "watch":
+    if not preview and status not in ("watch", "confirmed"):
         return result
     png = folder / f"{symbol}_M15_card.png"
-    if frames.get("D1",pd.DataFrame()).attrs.get("fx_proxy"):
+    if frames.get("D1", pd.DataFrame()).attrs.get("fx_proxy"):
         source += "  /  D1 FX proxy"
     if not fresh:
         source = "HISTORICAL  /  " + source
@@ -180,8 +235,13 @@ def inspect(symbol, pack, now, cfg, rules, calendar, account, folder, preview=Fa
     result["card"] = png.name
     if not sig:
         return result
+    title = (
+        ("CONFIRMED BUY" if sig.direction == "LONG" else "CONFIRMED SELL")
+        if confirmed
+        else sig.direction + " WATCH"
+    )
     lines = [
-        f"**AZALYST ALPHA X  •  {symbol} M15  •  {sig.direction} WATCH**",
+        f"**AZALYST ALPHA X  •  {symbol} M15  •  {title}**",
         f"{source}  •  {close:%d %b %Y %H:%M} UTC",
         f"Market stage • {market['stage']}",
         f"{sig.detail}  H1 / H4 Impulse  {' / '.join(states)}",
@@ -241,31 +301,47 @@ def main():
         cfg["calendar_url"], folder / "events.json", now
     )
     hook = os.environ.get("ALPHA_DISCORD_WEBHOOK", "")
+    if args.send and (args.reference or args.preview):
+        cli.error("Reference and preview modes never send alerts")
     if args.send and not hook:
         cli.error("Private webhook missing")
+    if args.send:
+        validate_mention()
+    snapshot_path = Path(
+        os.environ.get("ALPHA_SNAPSHOT", str(Path.home() / ".config/fp-swing-mt5.json"))
+    )
+    profile = os.getenv("ALPHA_PROFILE")
+    snapshot = read_snapshot(snapshot_path, now, profile)
     rows = []
+    if args.send and (
+        not snapshot
+        or snapshot.get("busy") is not False
+        or not snapshot.get("contracts")
+    ):
+        # Read-only reference context remains available, but cannot be posted.
+        args.reference = True
     with ThreadPoolExecutor(max_workers=3 if args.reference else 1) as pool:
         jobs = {
-            pool.submit(fetch, s, now, folder / "cache", args.reference): s
-            for s in symbols
+            pool.submit(
+                broker_pack, s, snapshot, now, folder / "cache", args.reference
+            ): s
+            for s in sorted(
+                symbols, key=lambda sym: sym not in snapshot.get("frames", {})
+            )
         }
         for future in as_completed(jobs):
             sym = jobs[future]
             try:
+                pack = future.result()
                 current = pd.Timestamp.now(tz="UTC")
-                acct = read_snapshot(
-                    Path(
-                        os.environ.get(
-                            "ALPHA_SNAPSHOT",
-                            str(Path.home() / ".config/fp-swing-mt5.json"),
-                        )
-                    ),
-                    current,
-                    os.getenv("ALPHA_PROFILE"),
+                acct = (
+                    snapshot
+                    if 0 <= current.timestamp() - snapshot.get("asof", 0) <= 150
+                    else {}
                 )
                 result = inspect(
                     sym,
-                    future.result(),
+                    pack,
                     current,
                     cfg,
                     rules,
@@ -274,7 +350,25 @@ def main():
                     folder,
                     args.preview,
                 )
-                if result["status"] == "watch" and args.send:
+                if result["status"] == "confirmed" and args.send:
+                    # Recheck freshness after rendering. Do not mix two snapshots.
+                    check = pd.Timestamp.now(tz="UTC")
+                    latest = read_snapshot(snapshot_path, check, profile)
+                    if (
+                        not latest
+                        or latest.get("asof") != acct.get("asof")
+                        or latest.get("contracts", {}).get(sym)
+                        != acct.get("contracts", {}).get(sym)
+                        or latest.get("busy") is not False
+                        or not -3
+                        <= check.timestamp() - latest["contracts"][sym]["timestamp"]
+                        <= 150
+                        or (check - pd.Timestamp(result["close_utc"])).total_seconds()
+                        >= 900
+                    ):
+                        result["status"] = "expired"
+                        rows.append(result)
+                        continue
                     result["delivery"] = deliver(
                         folder / "alerts.sqlite",
                         result["key"],
