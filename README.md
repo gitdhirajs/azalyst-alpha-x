@@ -2,7 +2,7 @@
 
 **A read-only market scanner for 15-minute failed breakouts.** Alpha X monitors 41 instruments, checks the higher timeframes and can send an annotated chart to Discord when a setup survives the filters. Every watch is for manual review. The scanner has no order placement or management functions.
 
-[Quick start](#quick-start) · [Signal walkthrough](#how-a-watch-works) · [Rule selection](#why-these-rules) · [Source library](#source-library) · [Deployment](#oracle-linux-and-discord) · [QA report](qa_report.md)
+[Quick start](#quick-start) · [Signal walkthrough](#how-a-watch-works) · [Retail quant engine](#retail-quant-engine-and-causal-sweep) · [Rule selection](#why-these-rules) · [Source library](#source-library) · [Deployment](#oracle-linux-and-discord) · [QA report](qa_report.md)
 
 | Discord coverage | Discord runtime | Research library |
 | --- | --- | --- |
@@ -17,6 +17,7 @@
 | [Oracle and Discord](#oracle-linux-and-discord) | 41 instruments, completed broker M15 candles and H1/H4 checks | A tagged **CONFIRMED BUY** or **CONFIRMED SELL** with chart for manual review. All other results stay local. |
 | [Local Windows paper watch](alpha_lab/README.md#current-paper-watch) | FundingPips MT5, eight instrument and model combinations across six instruments, M30, H1 and D1 | A local dashboard and a sound when a new qualifying paper event appears after startup. |
 | [Historical research](alpha_lab/README.md) | Private MT5 history and strategy records | Independent replays, evaluation scenarios and an offline chart explorer. |
+| [Retail quant engine](#retail-quant-engine-and-causal-sweep) | Completed `M15`/`M30`/`H1`/`H4`/`D1` bars (no HFT) | Causal `close_confirmed` verification, `2×`/`3×` cost stress, DSR/BHY verdicts, and a frozen [forward watch shortlist](forward_watch_shortlist.json). |
 
 **Confirmation describes a closed-bar setup.** Discord requires a fresh MT5 failure test, matching H1 and H4 Impulse colors, clear news and successful account and minimum-size checks. A neutral higher timeframe keeps the result at WATCH. The Windows monitor marks a completed pattern as `MATCH`, a crossed reference level as `TOUCHED` and a rejected size as `BLOCKED`. It does not verify open exposure, the remaining drawdown budget or news. Neither scanner places trades.
 
@@ -192,6 +193,29 @@ Remove that entry to stop scheduled scans. The repository has no automatic deplo
 
 Each run replaces `output/last.json`. Card files use `output/<symbol>_M15_card.png` and may come from an earlier run. Check the timestamp. The local SQLite database at `output/alerts.sqlite` deduplicates on symbol, timeframe, close, rule and direction. A pending receipt after an ambiguous network failure requires checking Discord before retrying. Keep the database across upgrades. Separate output folders have independent delivery histories.
 
+## Retail quant engine and causal sweep
+
+[retail_quant_engine.py](retail_quant_engine.py) adds a standalone, zero-lookahead research runner for retail intraday and swing timeframes (`M15`, `M30`, `H1`, `H4`, `D1`) under small-account / prop-firm MT5 constraints ($5,000 example, spread, commission, slippage, overnight swaps, min-lot rounding, margin cap, and daily/overall drawdown floors). It has no order-placement or HFT functions.
+
+**Key correctness fixes included**
+
+- `execution_mode="close_confirmed"` is the default for `RASCHKE_IDNR4`, `RASCHKE_HV_SQUEEZE`, `PARDO_SURGE`, and `LIEN_DOUBLE_ZERO` (confirm on bar close, enter next-bar open). This removes the `amb`-drop lookahead bias where silently discarding losing two-sided bars manufactured phantom profit on random walks. The legacy `intrabar_amb_drop` mode remains opt-in for forensic comparisons only.
+- Short-side stops and targets trigger on **Ask** (`High`/`Low + spread`) in both [retail_quant_engine.py](retail_quant_engine.py) and [alpha_lab/engine.py](alpha_lab/engine.py), with Bid-consistent fill/path accounting so exit spread is never double-charged.
+- Fixed `alpha_lab/short.py` `np.roll` wraparound/bucket counting, aligned `alpha_lab/watch.py` `GRIMES_S01`/`GRIMES_S10` targets to `1R` (matching `alpha_lab/run.py`), switched `guards.py` crypto fee calculation to `point_usd` and floored zero-median spike checks, and returned `0.0` from `indicators.py::pardo_wfe_pct` when `annualized_is <= 0`.
+
+**December 2026 causal sweep (41 MT5 CFD instruments × `M15`/`H1`/`D1`, 1,560 cells)**
+
+| Asset class | TF | Profitable at `2×` cost | Median `2×` net | Median spread / ATR |
+| --- | --- | ---: | ---: | ---: |
+| Forex | `M15` / `H1` | `0.0%` (`0/322` each) | `−$487.32` / `−$473.50` | `0.086` / `0.042` |
+| Forex | `D1` | `21.2%` (`14/66`) | `−$55.38` | `0.006` |
+| Indices | `M15` / `H1` / `D1` | `3.9%` / `15.6%` / `23.5%` | `−$389.38` / `−$139.69` / `−$51.73` | `0.060` / `0.029` / `0.005` |
+| Crypto | `M15` / `H1` / `D1` | `0.0%` / `0.0%` / `33.3%` | `−$487.44` / `−$260.74` / `−$84.99` | `0.061` / `0.028` / `0.005` |
+
+Only **6 of 1,560** cells had `n ≥ 30`, `2025 > 0`, `2026` `2×`-cost net `> 0`, and positive profit on **both** long and short sides: `NDX100 H1` (`HV_SQZ_4`, `IDNR4_4`, `HV_SQZ_8`, `IDNR4_8`) and `D1` `GRIMES_FT` (`htf_mode="none"`, `rr=2.0`) on `GBPUSD` and `GBPCAD`. All six (plus a secondary GBP/index cluster) are frozen verbatim in [forward_watch_shortlist.json](forward_watch_shortlist.json) for **post-November-2026 paper-watch only** — historical results do not establish live profitability, and no CME exchange futures data (`6E`, `6B`, `ES`, `NQ`) were included.
+
+The existing [alpha_lab/watchlist.json](alpha_lab/watchlist.json) remains unchanged to preserve the `tests/test_paper_watch.py` contract.
+
 ## Maintenance and validation
 
 | Files | Responsibility |
@@ -199,8 +223,9 @@ Each run replaces `output/last.json`. Card files use `output/<symbol>_M15_card.p
 | [run_scanner.py](run_scanner.py) · [data_feed.py](data_feed.py) | CLI, closed bars, caching, scan reports and delivery |
 | [scanner.py](scanner.py) · [indicators.py](indicators.py) | Swing confirmation, context and calculations |
 | [guards.py](guards.py) · [card_renderer.py](card_renderer.py) | News, snapshot checks, risk estimates and PNG generation |
+| [retail_quant_engine.py](retail_quant_engine.py) · [forward_watch_shortlist.json](forward_watch_shortlist.json) | Causal retail research engine (no-lookahead `close_confirmed` default) and frozen post-Nov-2026 paper-watch shortlist |
 | [rules_loader.py](rules_loader.py) · [audit/](audit/) | Runtime scope checks, source metadata, audit scripts and ledgers |
-| [tests/](tests/) | Synthetic replay, formula checks, chart rendering, delivery behavior and library integrity |
+| [tests/](tests/) | Synthetic replay, causality, cost/sizing, delivery behavior and library integrity (75 tests) |
 
 Run `python -m pytest -q` after changes. The suite checks that altering future bars leaves earlier decisions unchanged and that the source JSON files match the [input hashes](audit/sources.json). No books or live accounts are required for these tests.
 
