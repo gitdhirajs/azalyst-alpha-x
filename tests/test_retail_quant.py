@@ -236,14 +236,22 @@ def test_p1_shortlist_registry_spread_floor_stress_replay_and_null_seed():
     import json
     from pathlib import Path
 
-    # #1: forward_watch_shortlist.json params must NOT crash STRATEGY_REGISTRY with TypeError
+    # #1: forward_watch_shortlist.json params must NOT crash registries with TypeError
+    import wave2_book_rules as w2
+    w2_map = {name: fn for name, fn, _ in w2.WAVE2_STRATS}
     sl = json.loads(Path("forward_watch_shortlist.json").read_text(encoding="utf-8"))
+    assert sl["crypto_account_restriction"]["allowed_symbols"] == ["ETHUSD", "BTCUSD"]
     df = _synth_ohlcv(260, "1h", seed=505, start_px=20000.0, vol=20.0, spread_pts=0.0)
     df = df[df.index.dayofweek < 5]
     ndx = rqe.InstrumentSpec("NDX100", "equity_indices", 0.1, 0.1, 1.0, 0.1, 0.1, 50.0, 5.0, 1.0)
-    for leg in sl["primary_legs"]:
+    for leg in sl["primary_paper_watch"]:
         spec = rqe.default_instrument_spec(leg["symbol"], leg["asset_class"])
-        sig = rqe.STRATEGY_REGISTRY[leg["strategy"]](df, spec, leg["timeframe"], {}, **leg["params"])
+        if leg["strategy"] in rqe.STRATEGY_REGISTRY:
+            sig = rqe.STRATEGY_REGISTRY[leg["strategy"]](df, spec, leg["timeframe"], {}, **leg["params"])
+        elif leg["strategy"] in w2_map:
+            sig = w2_map[leg["strategy"]](df, spec, leg["timeframe"], {}, **w2.WAVE2_STRATS[[n for n, _, _ in w2.WAVE2_STRATS].index(leg["strategy"])][2])
+        else:
+            raise AssertionError(f"Unknown strategy {leg['strategy']}")
         assert len(sig.side) == len(df)
     with pytest.raises(ValueError):
         rqe.STRATEGY_REGISTRY["RASCHKE_IDNR4"](df, ndx, "H1", {}, mode="hv_squeeze")

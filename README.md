@@ -212,9 +212,58 @@ Each run replaces `output/last.json`. Card files use `output/<symbol>_M15_card.p
 | Indices | `M15` / `H1` / `D1` | `3.9%` / `15.6%` / `23.5%` | `−$389.38` / `−$139.69` / `−$51.73` | `0.060` / `0.029` / `0.005` |
 | Crypto | `M15` / `H1` / `D1` | `0.0%` / `0.0%` / `33.3%` | `−$487.44` / `−$260.74` / `−$84.99` | `0.061` / `0.028` / `0.005` |
 
-Only **6 of 1,560** cells had `n ≥ 30`, `2025 > 0`, `2026` `2×`-cost net `> 0`, and positive profit on **both** long and short sides: `NDX100 H1` (`HV_SQZ_4`, `IDNR4_4`, `HV_SQZ_8`, `IDNR4_8`) and `D1` `GRIMES_FT` (`htf_mode="none"`, `rr=2.0`) on `GBPUSD` and `GBPCAD`. All six (plus a secondary GBP/index cluster) are frozen verbatim in [forward_watch_shortlist.json](forward_watch_shortlist.json) for **post-November-2026 paper-watch only** — historical results do not establish live profitability, and no CME exchange futures data (`6E`, `6B`, `ES`, `NQ`) were included.
+Only **6 of 1,560** short-history MT5 cells passed all four gates (`NDX100 H1` `HV_SQZ`/`IDNR4`, `GBPUSD D1 GRIMES_FT`, `GBPCAD D1 GRIMES_FT`). Follow-up **10–20-year stress testing** then killed `GBPUSD D1 GRIMES_FT` (`−222.6R`, `2/20` green) and `GBPCAD D1` (`2×` spread + swap), leaving `NDX100 H1 HV_SQZ_4 [07-20 UTC]` as an unvalidated short-history lead only.
 
-The existing [alpha_lab/watchlist.json](alpha_lab/watchlist.json) remains unchanged to preserve the `tests/test_paper_watch.py` contract.
+## 10–20-year validation, visual replay & Wave 2 book rules
+
+### Developer-friendly GitHub Dark replay & gallery
+
+Run the live desktop viewer (with mouse-rotatable 3D `viridis` surface) via `Run Live Quant Lab.cmd` or:
+
+```powershell
+python -u live_plot_runner.py --swap -15 --grid 11 --record
+```
+
+![Azalyst Alpha X Live Validation Replay](docs/media/validation_replay.gif)
+
+| 4-Panel Dashboard | Monte Carlo Simulated Paths | 3D Parameter Plateau (`121/121`) |
+| :---: | :---: | :---: |
+| ![Dashboard](docs/media/01_live_quant_dashboard.png) | ![MC Paths](docs/media/02_mc_paths_ethusd.png) | ![3D Surface](docs/media/03_surface_3d_ethusd.png) |
+
+*(Full 1280×720 HD replay: [validation_replay.mp4](docs/media/validation_replay.mp4).)*
+
+### Wave 1: Long vs Short + drift check (`PARDO_SURGE D1`, `30 bps` 2× spread, `−15%/yr` swap)
+
+> **Account restriction:** For crypto, **only `ETHUSD` and `BTCUSD` are allowed** (`*BTCUSD` `0.01` lot requires `~$590` margin at `1×` leverage — `59%` of a `$1,000` 20% margin cap on `$5,000`). `SOLUSD`, `XRPUSD`, and `LTCUSD` are research benchmarks only.
+
+| Symbol | Account rule | Years | Trades | Total R | PF | Green yrs | Long R | Short R | Drift-adj R |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ETHUSD` | **ALLOWED** | 2017–2026 | 467 | `+50.7R` | 1.36 | 8/10 | `+47.9R` | **`+2.8R`** | `+0.093R` |
+| `BTCUSD` | **ALLOWED\*** | 2014–2026 | 643 | `+69.5R` | 1.34 | 9/13 | `+91.8R` | `−22.4R` | `+0.075R` |
+| `SOLUSD` | Benchmark only | 2020–2026 | 338 | `+46.9R` | 1.26 | 4/7 | `+48.6R` | `−1.7R` | `+0.099R` |
+| `XRPUSD` | Benchmark only | 2017–2026 | 449 | `+115.3R` | 1.16 | 6/10 | `+122.5R` | `−7.3R` | `+0.234R` |
+| `LTCUSD` | Benchmark only | 2014–2026 | 635 | `+30.4R` | 1.05 | 6/13 | `+46.2R` | `−15.9R` | `+0.033R` |
+
+Across **22 non-crypto symbols × 5 Wave 1 rules (`110` cells, 2006–2026, `2×` spread + `2×` swap)**, only **6/110** were positive (`0/110` at `p < 0.05`); `PARDO_SURGE`, `GRIMES_FT_2R`, and `GRIMES_FT_1R` scored **`0/22`**. Only **`GBPJPY` `RASCHKE_HV_SQUEEZE`** (`+16.2R`, `PF 1.54`, `L=+16.0R / S=+0.2R`, `p=0.153`) and `GBPJPY` `RASCHKE_IDNR4` (`+9.7R`, `p=0.282`) were positive on both sides.
+
+### Wave 2: Untapped Carver & Raschke book rules ([wave2_book_rules.py](wave2_book_rules.py), `297` cells)
+
+All 11 rules (`CARVER EWMAC 16/64, 32/128, 64/256`, `NORMMOM 16/64`, `BREAKOUT 20/40/80`, `RASCHKE Holy Grail`, `The Anti`, `Turtle Soup+1`, `Momentum Pinball D1`) passed strict zero-lookahead mutation tests before running across 27 cached 10–20yr D1 symbols at `2×` cost (with `−15%/yr` and `−30%/yr` swap checks for allowed crypto).
+
+- **Honest multiple-testing result:** **`0/297`** passed strict BHY (`q < 0.05`) or DSR (`> 0.90`). Non-crypto Carver `EWMAC`/`BREAKOUT` posted negative medians (`−0.15R` to `−0.62R`) because negative broker swaps + sideways chop drain slow CFD holds.
+- **Top all-around survivors (`n ≥ 30`, `Total > 0`, `Long > 0`, `Short > 0`, `Drift-adj > 0`, `IS > 0`, `OOS > 0`):**
+
+| Symbol | Rule / rule ID | Account | Trades | Total R | PF | `p_boot` | Long / Short | IS / OOS R | Swap / hold |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ETHUSD` | `CARVER_BREAKOUT_20` (`M02_R03`) | **ALLOWED** | 108 | **`+66.7R`** | 2.55 | 0.020 | `+57.1 / +9.6` | `+56.7 / +10.1` | `8.8R / 23.4d` |
+| `ETHUSD` | `CARVER_BREAKOUT_40` (`M02_R03`) | **ALLOWED** | 57 | `+38.2R` | 2.43 | 0.083 | `+33.8 / +4.4` | `+28.3 / +9.9` | `8.3R / 43.5d` |
+| `ETHUSD` | `CARVER_NORMMOM_16_64` (`M02_R02`) | **ALLOWED** | 39 | `+52.5R` | 3.65 | 0.153 | `+51.0 / +1.5` | `+45.0 / +7.5` | `7.3R / 70.2d` |
+| `EURAUD` | `RASCHKE_THE_ANTI` (`CH09_R01`) | `5k-OK` FX | 37 | `+8.3R` | 2.20 | 0.080 | `+6.9 / +1.3` | `+3.8 / +4.4` | `0.9R / 5.1d` |
+| `ETHUSD` | `RASCHKE_THE_ANTI` (`CH09_R01`) | **ALLOWED** | 59 | `+7.3R` | 1.42 | 0.186 | `+6.8 / +0.5` | `+2.4 / +4.9` | `1.1R / 3.7d` |
+
+Even at **`−30%/yr` swap** (`30 bps` 2× spread), **`ETHUSD CARVER_BREAKOUT_20`** held `+58.0R` (`PF 2.28`, `p=0.027`, `L=+52.5R / S=+5.5R`, `IS=+52.0R / OOS=+6.0R`). Note that `BTCUSD` `CARVER_EWMAC`/`NORMMOM` headline R (`+145R` to `+488R`) was heavily concentrated in early 2014–2021 crypto bubbles (`IS`) with much smaller `OOS` (`+1.6R` to `+13.7R`) — never extrapolate early bubble R to live prop trading.
+
+All current paper-watch candidates are frozen in [forward_watch_shortlist.json](forward_watch_shortlist.json) (**v3**, paper-watch only; verify live FundingPips crypto swaps, spreads, and `volume_min` before risking capital). The existing [alpha_lab/watchlist.json](alpha_lab/watchlist.json) remains unchanged to preserve `tests/test_paper_watch.py`.
 
 ## Maintenance and validation
 

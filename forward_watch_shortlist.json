@@ -1,73 +1,124 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "status": "paper_watch_only",
   "auto_live_trading": false,
-  "freeze_date_utc": "2026-12-25",
+  "freeze_date_utc": "2026-12-26",
   "holdout_start_utc": "2026-12-01",
   "execution_mode": "close_confirmed",
+  "crypto_account_restriction": {
+    "allowed_symbols": ["ETHUSD", "BTCUSD"],
+    "research_benchmark_only": ["SOLUSD", "XRPUSD", "LTCUSD"],
+    "btcusd_margin_warning": "At 1x leverage and 0.01 min lot, BTCUSD requires ~$590 margin (~59% of $1,000 20% margin cap on a $5,000 account). Verify live FundingPips contract specs before trading."
+  },
   "notes": [
-    "Updated after applying all 8 P1 engine fixes: STRATEGY_REGISTRY mode wrapper, fixed-fill stress_2x with swap_mult=2.0, realistic asset/symbol spread floors, weekend-safe swap counting, business-day daily_returns for non-crypto, p_boot_week wired into verdicts/BHY, OOS-scoped plateau fraction, short Ask rollover anchor & fee/swap in eq_low, and per-symbol NULL_RANDOM seeds.",
-    "Deduplicated to 2 uncorrelated primary legs (NDX100 H1 + GBPUSD D1). Removed GBPCAD D1 after realistic 1.2-pip spread + swap fixed-fill 2x stress flipped negative (-$17.60, meanR=-0.066).",
-    "2025 and Jan-Nov 2026 are historical research data; real forward verification starts strictly post-2026-11-30. Zero mid-batch parameter changes allowed."
+    "Schema v3 integrates Wave 1 (1,560 MT5 CFD cells + 110 non-crypto 20yr D1 + 5 crypto coins) and Wave 2 (297 untapped Carver & Raschke book-rule cells across 27 cached 10-20yr D1 symbols).",
+    "BRUTAL HONESTY: 0/297 Wave 2 cells passed strict BHY multiple-testing (q<0.05) or DSR>0.90 across all trials (q=1.000, dsr=0.00). All candidates remain paper-watch-only pending live FundingPips specs (swap %/yr, spread, volume_min) and post-2026-11-30 forward trades.",
+    "Wave 1 & 2 proved capped 1R/2R mean-reversion fades (GRIMES_FT) and high-turnover FX M15/H1 lose over 10-20yr at 2x cost. Survivors share two traits: uncapped momentum/volatility breakouts (Carver Breakout 20/40, Pardo Surge, Raschke HV Squeeze) on crypto, or short-hold (~4-5d) momentum continuation (Raschke The Anti) where swap drag is negligible."
   ],
-  "primary_legs": [
+  "primary_paper_watch": [
+    {
+      "symbol": "ETHUSD",
+      "asset_class": "crypto",
+      "account_rule": "ALLOWED",
+      "timeframe": "D1",
+      "strategy": "CARVER_BREAKOUT_20",
+      "rule_ref": "CARVER_M02_R03",
+      "params": {"lookback": 20, "scalar": 0.6743, "entry_th": 8.0, "stop_atr": 2.5},
+      "ref_2017_2026_2x_30bps_swap15": {"n": 108, "mean_r": 0.618, "tot_r": 66.7, "pf": 2.55, "green_yrs": "7/9", "long_r": 57.1, "short_r": 9.6, "drift_adj_r": 0.602, "is_r": 56.7, "oos_r": 10.1, "swap_r": 8.8, "avg_hold_d": 23.4, "p_boot": 0.020, "p_bhy": 1.0, "dsr": 0.0},
+      "ref_swap30": {"mean_r": 0.537, "tot_r": 58.0, "pf": 2.28, "long_r": 52.5, "short_r": 5.5, "is_r": 52.0, "oos_r": 6.0, "p_boot": 0.027},
+      "caveat": "Strongest all-around survivor (L>0, S>0, dAdj>0, IS>0, OOS>0 even at -30%/yr swap), but verify live FundingPips ETHUSD swap and volume_min."
+    },
+    {
+      "symbol": "ETHUSD",
+      "asset_class": "crypto",
+      "account_rule": "ALLOWED",
+      "timeframe": "D1",
+      "strategy": "PARDO_SURGE",
+      "params": {"k_up": 0.55, "k_dn": 0.75, "range_n": 3, "stop_atr": 2.0, "execution_mode": "close_confirmed"},
+      "ref_2017_2026_2x_30bps_swap15": {"n": 467, "mean_r": 0.109, "tot_r": 50.7, "pf": 1.36, "green_yrs": "8/10", "long_r": 47.9, "short_r": 2.8, "drift_adj_r": 0.093, "plateau_3d": "121/121", "p_boot": 0.060},
+      "ref_swap30": {"mean_r": 0.081, "tot_r": 37.7, "pf": 1.26, "long_r": 40.3, "short_r": -2.6},
+      "caveat": "~95% of profit is Longs; Short flips to -2.6R at -30%/yr swap."
+    },
+    {
+      "symbol": "ETHUSD",
+      "asset_class": "crypto",
+      "account_rule": "ALLOWED",
+      "timeframe": "D1",
+      "strategy": "CARVER_BREAKOUT_40",
+      "rule_ref": "CARVER_M02_R03",
+      "params": {"lookback": 40, "scalar": 0.7037, "entry_th": 8.0, "stop_atr": 2.5},
+      "ref_2017_2026_2x_30bps_swap15": {"n": 57, "mean_r": 0.671, "tot_r": 38.2, "pf": 2.43, "green_yrs": "5/9", "long_r": 33.8, "short_r": 4.4, "drift_adj_r": 0.623, "is_r": 28.3, "oos_r": 9.9, "p_boot": 0.083},
+      "ref_swap30": {"tot_r": 29.8, "pf": 2.04, "long_r": 29.1, "short_r": 0.7, "is_r": 23.9, "oos_r": 5.8}
+    },
+    {
+      "symbol": "EURAUD",
+      "asset_class": "forex",
+      "account_rule": "5k-OK",
+      "timeframe": "D1",
+      "strategy": "RASCHKE_THE_ANTI",
+      "rule_ref": "RASCHKE_CH09_R01",
+      "params": {"k_period": 7, "k_smooth": 4, "d_period": 10, "max_bars": 4},
+      "ref_2006_2026_2x_cost_swap": {"n": 37, "mean_r": 0.223, "tot_r": 8.3, "pf": 2.20, "green_yrs": "10/16", "long_r": 6.9, "short_r": 1.3, "drift_adj_r": 0.224, "is_r": 3.8, "oos_r": 4.4, "swap_r": 0.9, "avg_hold_d": 5.1, "p_boot": 0.080, "p_bhy": 1.0, "dsr": 0.0},
+      "caveat": "Best 20yr non-crypto FX survivor (stronger OOS than IS, negligible swap drag), but small sample (n=37, p=0.080). Monitor alongside ETHUSD/USDJPY/USDCHF cluster."
+    },
+    {
+      "symbol": "ETHUSD",
+      "asset_class": "crypto",
+      "account_rule": "ALLOWED",
+      "timeframe": "D1",
+      "strategy": "RASCHKE_THE_ANTI",
+      "rule_ref": "RASCHKE_CH09_R01",
+      "params": {"k_period": 7, "k_smooth": 4, "d_period": 10, "max_bars": 4},
+      "ref_2017_2026_2x_30bps_swap15": {"n": 59, "mean_r": 0.124, "tot_r": 7.3, "pf": 1.42, "green_yrs": "6/9", "long_r": 6.8, "short_r": 0.5, "drift_adj_r": 0.123, "is_r": 2.4, "oos_r": 4.9, "swap_r": 1.1, "avg_hold_d": 3.7, "p_boot": 0.186}
+    }
+  ],
+  "secondary_monitor_with_caveats": [
+    {
+      "symbol": "BTCUSD",
+      "asset_class": "crypto",
+      "account_rule": "ALLOWED_CHECK_MARGIN",
+      "timeframe": "D1",
+      "strategy": "CARVER_BREAKOUT_40",
+      "ref_2014_2026_2x_30bps_swap15": {"n": 83, "mean_r": 1.792, "tot_r": 148.8, "pf": 4.41, "long_r": 149.8, "short_r": -1.0, "is_r": 136.5, "oos_r": 12.2, "p_boot": 0.013},
+      "caveat": "Massive IS bubble concentration (IS +136.5R vs OOS +12.2R), Short slightly negative (-1.0R), and ~$590 min-lot margin on $5k."
+    },
+    {
+      "symbol": "BTCUSD",
+      "asset_class": "crypto",
+      "account_rule": "ALLOWED_CHECK_MARGIN",
+      "timeframe": "D1",
+      "strategy": "RASCHKE_HV_SQUEEZE",
+      "ref_2014_2026_2x_30bps_swap15": {"n": 171, "mean_r": 0.303, "tot_r": 51.9, "pf": 1.57, "green_yrs": "8/12", "long_r": 54.1, "short_r": -2.2, "drift_adj_r": 0.293, "p_boot": 0.020},
+      "caveat": "Long-dominated and ~$590 min-lot margin on $5k."
+    },
+    {
+      "symbol": "GBPJPY",
+      "asset_class": "forex",
+      "account_rule": "5k-OK",
+      "timeframe": "D1",
+      "strategy": "RASCHKE_HV_SQUEEZE",
+      "ref_2006_2026_2x_cost_swap": {"n": 61, "mean_r": 0.266, "tot_r": 16.2, "pf": 1.54, "green_yrs": "9/19", "long_r": 16.0, "short_r": 0.2, "drift_adj_r": 0.266, "p_boot": 0.153}
+    },
     {
       "symbol": "NDX100",
       "asset_class": "equity_indices",
       "timeframe": "H1",
       "strategy": "RASCHKE_HV_SQUEEZE",
-      "params": {"mode": "hv_squeeze", "hv_ratio": 0.50, "nr_window": 4, "max_bars": 4, "rr": 0.0, "execution_mode": "close_confirmed"},
-      "session_filter_utc": {"enabled": true, "hours_inclusive_start": 7, "hours_exclusive_end": 20, "label": "London+NY liquid window (07-20 UTC)"},
-      "realistic_cost_ref_p1": {
-        "spread_floor_price": 1.8,
-        "swap_mode": "interest_pct",
-        "is_2025": {"n": 203, "pf": 1.07, "net": 14.09, "net_2x_fixed": -1.75, "mean_r": 0.057, "max_dd_pct": 0.74, "p_boot_week": 0.381},
-        "oos_2026": {"n": 172, "pf": 1.74, "net": 115.63, "net_2x_fixed": 101.47, "mean_r": 0.274, "max_dd_pct": 0.32, "long_net": 29.4, "short_net": 86.3, "p_boot_week": 0.016, "null_50seed_pct": 92}
-      },
-      "kill_switches": {
-        "min_smoke_trades": 50,
-        "max_dd_auto_pause_pct": 1.4,
-        "max_dd_auto_pause_usd_5k": 70.0,
-        "cum_r_retire_floor": {"n30": -5.7, "n50": -5.1, "n100": -1.4},
-        "max_mean_cost_pts_per_trade": 2.5,
-        "min_live_pilot_trades": 150,
-        "min_live_pilot_cum_r": 10.0,
-        "max_p_boot_week": 0.05
-      }
-    },
-    {
-      "symbol": "GBPUSD",
-      "asset_class": "forex",
-      "timeframe": "D1",
-      "strategy": "GRIMES_FT",
-      "params": {"lookback": 120, "rr": 2.0, "stop_buffer_atr": 0.0, "htf_mode": "none"},
-      "realistic_cost_ref_p1": {
-        "spread_floor_price": 0.00012,
-        "point_usd": 100000.0,
-        "swap_mode": "points",
-        "swap_pts_per_night": -5.0,
-        "is_2025": {"n": 47, "net": 112.70},
-        "oos_2026": {"n": 40, "pf": 1.62, "net": 94.84, "net_2x_fixed": 76.36, "mean_r": 0.207, "p_boot_week": 0.100}
-      },
-      "kill_switches": {
-        "min_smoke_trades": 20,
-        "max_dd_auto_pause_pct": 3.7,
-        "max_dd_auto_pause_usd_5k": 185.0,
-        "cum_r_retire_floor": {"n20": -5.6, "n30": -5.7, "n50": -5.1},
-        "max_mean_cost_usd_at_001_lot": 1.20,
-        "min_live_pilot_trades": 60,
-        "require_2x_real_cost_positive": true
-      }
+      "session_filter_utc": "07-20 UTC",
+      "caveat": "Short MT5 history only (2025 -$1.75 2x, 2026 +$101.47 2x, p=0.016); NDX100 D1 failed 0/5 over 20 years."
     }
   ],
-  "retired_after_p1_audit": [
-    {"symbol": "GBPCAD", "timeframe": "D1", "strategy": "GRIMES_FT", "reason": "Failed fixed-fill 2x stress under 1.2-pip spread + swaps (-$16.82 in 2025, -$17.60 in 2026, meanR=-0.066)."},
-    {"symbol": "NDX100_H1_OVERLAP", "reason": "IDNR4_4, IDNR4_8, and HV_SQZ_8 overlap heavily with HV_SQZ_4 on the same series; deduplicated to avoid 4x US tech beta concentration."},
-    {"symbol": "M15_H1_FOREX", "reason": "0/322 M15 and 0/322 H1 FX cells positive at 2x cost due to spread-to-ATR drag."}
+  "retired_after_10_to_20yr_audit": [
+    {"item": "GBPUSD D1 GRIMES_FT", "reason": "Collapsed over 20yr Yahoo D1 (n=879, -222.6R, 2/20 green years)."},
+    {"item": "STX50 D1 GRIMES_FT", "reason": "Collapsed over 20yr Yahoo D1 (-152.5R, 2/20 green years)."},
+    {"item": "GBPCAD D1 GRIMES_FT", "reason": "Failed fixed-fill 2x stress under 1.2-pip spread + swaps."},
+    {"item": "M15/H1 Forex CFDs", "reason": "0/322 M15 and 0/322 H1 positive at 2x cost."},
+    {"item": "Live M15 Discord GRIMES_CH06_R01", "reason": "Lost 9/9 sampled months (-$366.56, PF 0.61)."},
+    {"item": "Non-crypto Carver EWMAC/Breakout D1", "reason": "Strongly negative median R (-0.15R to -0.62R) due to negative broker swaps + chop."}
   ],
   "caveats": [
-    "Neither leg is proven profitable for live capital yet. Both are paper-watch-only pending live FundingPips tick_value, spread, slippage, and swap verification.",
-    "True CME exchange futures (6E, 6B, ES, NQ) were not available locally; results reflect MT5 CFD history only.",
+    "No strategy is proven profitable for live capital yet. Zero cells passed BHY q<0.05 across all 297 Wave 2 trials.",
+    "Verify live FundingPips tick_value, contract_size, volume_min, spread, and swap %/yr before risking even 0.125%.",
     "Existing alpha_lab/watchlist.json remains unchanged to preserve tests/test_paper_watch.py."
   ]
 }
