@@ -2,7 +2,7 @@
 
 **A read-only market scanner for 15-minute failed breakouts.** Alpha X monitors 41 instruments, checks the higher timeframes and can send an annotated chart to Discord when a setup survives the filters. Every watch is for manual review. The scanner has no order placement or management functions.
 
-[Quick start](#quick-start) · [Signal walkthrough](#how-a-watch-works) · [Retail quant engine](#retail-quant-engine-and-causal-sweep) · [Rule selection](#why-these-rules) · [Source library](#source-library) · [Deployment](#oracle-linux-and-discord) · [QA report](qa_report.md)
+[Quick start](#quick-start) · [JupyterLab & quant system](#jupyterlab--unified-quant-system) · [Signal walkthrough](#how-a-watch-works) · [Retail quant engine](#retail-quant-engine-and-causal-sweep) · [Rule selection](#why-these-rules) · [Source library](#source-library) · [Deployment](#oracle-linux-and-discord) · [QA report](qa_report.md)
 
 | Discord coverage | Discord runtime | Research library |
 | --- | --- | --- |
@@ -18,6 +18,7 @@
 | [Local Windows paper watch](alpha_lab/README.md#current-paper-watch) | FundingPips MT5, eight instrument and model combinations across six instruments, M30, H1 and D1 | A local dashboard and a sound when a new qualifying paper event appears after startup. |
 | [Historical research](alpha_lab/README.md) | Private MT5 history and strategy records | Independent replays, evaluation scenarios and an offline chart explorer. |
 | [Retail quant engine](#retail-quant-engine-and-causal-sweep) | Completed `M15`/`M30`/`H1`/`H4`/`D1` bars (no HFT) | Causal `close_confirmed` verification, `2×`/`3×` cost stress, DSR/BHY verdicts, and a frozen [forward watch shortlist](forward_watch_shortlist.json). |
+| [JupyterLab & quant system](#jupyterlab--unified-quant-system) | Unified `quant_system.py` CLI + `quant_lab/01_explore.ipynb` (pure Python, no Pine Script) | Daily D1 paper-watch briefing, MT5 Parquet lake, bar-by-bar shared-account backtests (`prop5k`, `multi_asset`, `crypto_basket`), and interactive dark Plotly WebGL charts. |
 
 **Confirmation describes a closed-bar setup.** Discord requires a fresh MT5 failure test, matching H1 and H4 Impulse colors, clear news and successful account and minimum-size checks. A neutral higher timeframe keeps the result at WATCH. The Windows monitor marks a completed pattern as `MATCH`, a crossed reference level as `TOUCHED` and a rejected size as `BLOCKED`. It does not verify open exposure, the remaining drawdown budget or news. Neither scanner places trades.
 
@@ -263,7 +264,51 @@ All 11 rules (`CARVER EWMAC 16/64, 32/128, 64/256`, `NORMMOM 16/64`, `BREAKOUT 2
 
 Even at **`−30%/yr` swap** (`30 bps` 2× spread), **`ETHUSD CARVER_BREAKOUT_20`** held `+58.0R` (`PF 2.28`, `p=0.027`, `L=+52.5R / S=+5.5R`, `IS=+52.0R / OOS=+6.0R`). Note that `BTCUSD` `CARVER_EWMAC`/`NORMMOM` headline R (`+145R` to `+488R`) was heavily concentrated in early 2014–2021 crypto bubbles (`IS`) with much smaller `OOS` (`+1.6R` to `+13.7R`) — never extrapolate early bubble R to live prop trading.
 
-All current paper-watch candidates are frozen in [forward_watch_shortlist.json](forward_watch_shortlist.json) (**v3**, paper-watch only; verify live FundingPips crypto swaps, spreads, and `volume_min` before risking capital). The existing [alpha_lab/watchlist.json](alpha_lab/watchlist.json) remains unchanged to preserve `tests/test_paper_watch.py`.
+All current paper-watch candidates are frozen in [forward_watch_shortlist.json](forward_watch_shortlist.json) (**v4**, paper-watch only; verified against live `FundingPips-SIM1` specs on `2026-12-26`). The existing [alpha_lab/watchlist.json](alpha_lab/watchlist.json) remains unchanged to preserve `tests/test_paper_watch.py`.
+
+## JupyterLab & unified quant system
+
+Research, daily paper-watch checks, and interactive charts now run in **pure Python + JupyterLab** (no Pine Script, no live order placement, no auto-trading). Heavy backtests run headless into `output/` and `output/mt5_lake/`, and **[quant_lab/01_explore.ipynb](quant_lab/01_explore.ipynb)** reads those saved JSON/Parquet outputs to render interactive dark Plotly WebGL charts.
+
+| Launcher / Command | What it does |
+| --- | --- |
+| [Start JupyterLab.cmd](Start%20JupyterLab.cmd) | Starts JupyterLab locally and opens [quant_lab/01_explore.ipynb](quant_lab/01_explore.ipynb) (live daily table, shared-account Plotly comparison, Wave 2 IS/OOS trial scatter). |
+| [Run Quant System.cmd](Run%20Quant%20System.cmd) (`check` + `status`) | Runs the daily completed-bar D1 paper-watch check (`ETHUSD` + `BTCUSD` margin-wall monitor), flags stale bars (`>2d` old) and FundingPips' `30d` inactivity warning, and updates `output/daily_status.json` + `output/daily_journal.jsonl`. |
+| `python quant_system.py sync` | Syncs read-only MT5 bars into the local Parquet lake (`output/mt5_lake/`). |
+| `python quant_system.py backtest --mode prop5k --start 2022-01-01` | Runs the true bar-by-bar shared-equity, shared-margin, mark-to-market DD simulation (`prop5k`, `multi_asset`, or `crypto_basket`). |
+| `python quant_system.py report` | Exports the standalone dark WebGL HTML report (`output/quant_plots/system_report.html`). |
+
+See [quant_lab/WORKFLOW.md](quant_lab/WORKFLOW.md) for the daily and weekly playbook.
+
+### Wave 3 & Wave 4 cross-asset checks (`2006–2026`, `2×` cost)
+
+- **Wave 3 (`132` extra global cells, `33` markets × `4` rules):** `CARVER_BREAKOUT_40` was positive on **both** Full and `OOS 2022–26` in **`5/5`** newly added crypto coins (`BNBUSD +116.8R / OOS +24.5R`, `ADAUSD +82.0R / OOS +10.5R`, `DOGEUSD +55.4R / OOS +7.8R` — benchmark only, not FundingPips-eligible), while scoring **`0/28`** on non-crypto markets (`0/10` FX, `0/6` equity indices, `0/8` commodities, `0/4` bonds/DXY).
+- **Wave 4 (`115` non-crypto institutional cells, `23` markets × `5` rules):** `CONNORS_RSI2` (with `2.5× ATR` protective stop) generalized across equity indices (`CONNORS_RSI2_LONG`: **`7/10`** indices positive `OOS 2022–26`, sum `+31.7R` full / `+13.8R` OOS), while failing on FX (`0/8` full+OOS), energies (`0/3`), and precious metals (`0/2`).
+
+| Symbol | Strategy (Wave 4) | Trades | Total R | `OOS 2022–26` | PF | Green yrs | `p_boot` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `DJI30` | `CONNORS_RSI2_LONG` | 176 | `+17.1R` | `+7.5R` | 1.54 | 14/19 | 0.010 |
+| `SPX500` | `CONNORS_RSI2_LS` | 208 | `+12.5R` | `+3.4R` | 1.36 | 13/20 | 0.037 |
+| `RUT2000` | `CONNORS_RSI2_LS` | 212 | `+11.5R` | `+6.6R` | 1.35 | 14/20 | 0.050 |
+| `DJI30` | `CONNORS_RSI2_LS` | 221 | `+16.3R` | `+6.8R` | 1.40 | 15/20 | 0.057 |
+| `NIFTY50` | `CONNORS_RSI2_LONG` | 175 | `+6.2R` | `+2.8R` | 1.16 | 10/18 | 0.209 |
+
+### Live `FundingPips-SIM1` MT5 check (`2026-12-26`, `$5,000` account)
+
+- **Only `BTCUSD` and `ETHUSD` crypto are available.** `ETHUSD` fits `$5,000` cleanly (`contract=1`, `0.01` min lot = `$15.50` margin, live spread `6.46 bps`, `−18%/yr` Long swap). `BTCUSD` min lot (`0.01`) requires `$486.11` margin and hits risk/margin caps.
+- **Index margin wall on `$5,000`:** `NDX100` (`contract=20`) needs **`$1,118.86`** min-lot margin (> `$1,000` `20%` cap); `SPX500` (`contract=50`) needs **`$742.65`**; `XAUUSD` (`contract=100`) needs **`$363.65`**.
+- **Real MT5 D1 replay:** `PARDO_SURGE ETHUSD` turned negative `OOS 2022–26` and was demoted in [forward_watch_shortlist.json](forward_watch_shortlist.json) **v4**. `CARVER_BREAKOUT_40`, `CARVER_BREAKOUT_20`, and `RASCHKE_THE_ANTI` remained positive on `ETHUSD` (see v4 shortlist JSON for exact metrics).
+
+### True bar-by-bar shared-account backtests (`quant_system.py`, `2022–2026`, `2×` cost)
+
+| Mode | Account | Legs / Scope | Trades | Net USD | Return | Monthly | Max DD (MtM) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| `prop5k` *(old 3-leg, `2.5%` cap)* | `$5,000` | `ETHUSD` `B40 1% + ANTI 1% + B20 0.5%` | 100 | `+$447.21` | `+8.94%` | `+0.15%` | `12.22%` *(over `10%`)* |
+| `prop5k` *(tuned 2-leg, `1.6%` cap)* | `$5,000` | `ETHUSD` `B40 0.75% + ANTI 0.75%` | 52 | `+$438.20` | `+8.76%` | `+0.15%` | **`5.63%`** |
+| `multi_asset` *(research)* | `$25,000` | `ETH` `B40/ANTI` + `DJI30`/`SPX500`/`RUT2000` `CONNORS_RSI2` | 217 | `+$4,064.79` | `+16.26%` | `+0.27%` | **`3.15%`** |
+| `crypto_basket` *(research, 6 coins)* | `$25,000` | `BTC`/`ETH`/`BNB`/`ADA` `B40` + `DOGE`/`AVAX` `B20` | 260 | `+$7,136.27` | `+28.55%` | `+0.48%` | `11.86%` |
+
+> **Reality check:** `0/297` Wave 2 cells passed strict BHY (`q < 0.05`) or DSR (`> 0.90`), and `multi_asset` / `crypto_basket` are **research modes** (not eligible on a `$5,000` FundingPips crypto-restricted account). Cumulative trials logged in `output/trials_ledger.jsonl`: **749** across 8 logged runs. Collect `30–50` forward paper/demo trades post-Nov-2026 before risking live capital.
 
 ## Maintenance and validation
 
@@ -272,9 +317,11 @@ All current paper-watch candidates are frozen in [forward_watch_shortlist.json](
 | [run_scanner.py](run_scanner.py) · [data_feed.py](data_feed.py) | CLI, closed bars, caching, scan reports and delivery |
 | [scanner.py](scanner.py) · [indicators.py](indicators.py) | Swing confirmation, context and calculations |
 | [guards.py](guards.py) · [card_renderer.py](card_renderer.py) | News, snapshot checks, risk estimates and PNG generation |
-| [retail_quant_engine.py](retail_quant_engine.py) · [forward_watch_shortlist.json](forward_watch_shortlist.json) | Causal retail research engine (no-lookahead `close_confirmed` default) and frozen post-Nov-2026 paper-watch shortlist |
+| [retail_quant_engine.py](retail_quant_engine.py) · [wave2_book_rules.py](wave2_book_rules.py) | Causal retail research engine (`close_confirmed` default), Wave 2 Carver & Raschke rules, and frozen [forward_watch_shortlist.json](forward_watch_shortlist.json) (**v4**) |
+| [quant_system.py](quant_system.py) · [quant_lab/](quant_lab/) | Unified CLI (`status`, `sync`, `backtest`, `check`, `report`), shared-account bar-by-bar portfolio simulator, MT5 Parquet lake sync, daily D1 paper-watch check, and [01_explore.ipynb](quant_lab/01_explore.ipynb) |
+| [live_plot_runner.py](live_plot_runner.py) · `*.cmd` | GitHub Dark visual replay plus Windows launchers ([Start JupyterLab.cmd](Start%20JupyterLab.cmd), [Run Quant System.cmd](Run%20Quant%20System.cmd), [Run Daily Quant Check.cmd](Run%20Daily%20Quant%20Check.cmd), [Run Live Quant Lab.cmd](Run%20Live%20Quant%20Lab.cmd)) |
 | [rules_loader.py](rules_loader.py) · [audit/](audit/) | Runtime scope checks, source metadata, audit scripts and ledgers |
-| [tests/](tests/) | Synthetic replay, causality, cost/sizing, delivery behavior and library integrity (75 tests) |
+| [tests/](tests/) | Synthetic replay, causality, cost/sizing, delivery behavior, quant lab, shared-account simulator, and library integrity (79 tests) |
 
 Run `python -m pytest -q` after changes. The suite checks that altering future bars leaves earlier decisions unchanged and that the source JSON files match the [input hashes](audit/sources.json). No books or live accounts are required for these tests.
 

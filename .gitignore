@@ -51,6 +51,7 @@ __pycache__/
 .ruff_cache/
 .venv/
 *.py[cod]
+.ipynb_checkpoints/
 
 # Local book library and research notes
 /booksjson/
