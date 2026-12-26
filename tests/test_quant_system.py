@@ -1,0 +1,55 @@
+"""Tests for unified quant_system.py shared-account portfolio simulator."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import quant_system as qs
+import retail_quant_engine as rqe
+
+
+def _make_leg(sym: str, closes: list[float], side_idx: int, stop_dist: float, leverage: float = 100.0) -> tuple:
+    n = len(closes)
+    idx = pd.date_range("2025-01-01", periods=n, freq="D", tz="UTC")
+    c = np.array(closes, float)
+    o = np.r_[c[0], c[:-1]]
+    h = np.maximum(o, c) + 5.0
+    l = np.maximum(np.minimum(o, c) - 5.0, 1.0)
+    df = pd.DataFrame(dict(Open=o, High=h, Low=l, Close=c, Volume=100.0, Spread=50.0), index=idx)
+    side = np.zeros(n); side[side_idx] = 1.0
+    stop = np.full(n, np.nan); stop[side_idx] = o[side_idx] - stop_dist
+    sig = rqe.RawSignals(side, np.full(n, np.nan), stop, 0.0, np.zeros(n), max_bars=10)
+    spec = rqe.InstrumentSpec(
+        sym, "crypto", 0.01, 0.01, 1.0, 0.01, 0.01, 500.0, leverage, point_usd=1.0,
+        base_ccy=sym[:3], quote_ccy="USD", crypto_fee_bps_rt=4.0,
+        swap_long=-18.0, swap_short=0.0, swap_mode="interest_pct", triple_swap_weekday=None,
+    )
+    return qs.LegConfig(sym, "CARVER_BREAKOUT_40", 1.0), df, spec, sig
+
+
+def test_prop_mode_blocks_disallowed_crypto():
+    leg = _make_leg("SOLUSD", [100.0] * 20, 2, 10.0)
+    rules = qs.PORTFOLIO_PRESETS["prop5k"][0]
+    with pytest.raises(ValueError):
+        qs.simulate_shared_portfolio([leg], rules, rqe.COST_SCENARIOS["base"], enforce_prop_crypto_gate=True)
+
+
+def test_shared_portfolio_enforces_open_risk_cap_and_dd_stop():
+    # 3 simultaneous legs each wanting 1.0% risk, but max_open_risk_pct=2.0% -> 3rd must be skipped!
+    prices = [1500.0] * 20
+    legs = [
+        _make_leg("ETHUSD", prices, 2, 100.0),
+        (qs.LegConfig("ETHUSD", "CARVER_BREAKOUT_20", 1.0), *_make_leg("ETHUSD", prices, 2, 100.0)[1:]),
+        (qs.LegConfig("ETHUSD", "RASCHKE_THE_ANTI", 1.0), *_make_leg("ETHUSD", prices, 2, 100.0)[1:]),
+    ]
+    rules = qs.PORTFOLIO_PRESETS["prop5k"][0]
+    res = qs.simulate_shared_portfolio(legs, rules, rqe.COST_SCENARIOS["base"], max_open_risk_pct=2.1, enforce_prop_crypto_gate=True)
+    assert res["counts"]["entries"] == 2 and res["counts"]["skipped_open_risk"] == 1
+
+    # Overnight gap-down open (Open=500 < stop=1450) must trigger daily/total DD breach
+    crash = [1500.0, 1500.0, 1500.0, 1500.0, 500.0, 500.0, 500.0]
+    cfg_c, df_c, spec_c, sig_c = _make_leg("ETHUSD", crash, 2, 50.0)
+    df_c.iloc[4, df_c.columns.get_loc("Open")] = 500.0
+    res_dd = qs.simulate_shared_portfolio([(cfg_c, df_c, spec_c, sig_c)], rules, rqe.COST_SCENARIOS["base"], enforce_account_stop=True, enforce_prop_crypto_gate=True)
+    assert res_dd["outcome"] in ("daily_dd", "total_dd")

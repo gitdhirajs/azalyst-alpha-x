@@ -1,0 +1,514 @@
+"""Azalyst Alpha X — Unified Retail Quant System (Research + Shared-Account Sim + Paper-Watch).
+
+Single entrypoint unifying data sync, bar-by-bar shared-account prop-firm portfolio
+backtesting, daily completed-bar paper-watch checks, and interactive WebGL reporting.
+
+NO live order placement / NO auto-trading / NO HFT assumptions.
+
+Modes:
+  - prop5k        : FundingPips $5,000 account (crypto restricted to ETHUSD & BTCUSD only;
+                    5% daily DD, 10% static total DD, 20% margin cap = $1,000, -18%/yr Long swap).
+  - crypto_basket : Research benchmark across BTC, ETH, BNB, ADA, DOGE, AVAX (unrestricted).
+
+Usage:
+    python quant_system.py status
+    python quant_system.py sync
+    python quant_system.py backtest --mode prop5k --start 2022-01-01
+    python quant_system.py check [--offline]
+    python quant_system.py report
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import sys
+import warnings
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+import retail_quant_engine as rqe
+import wave2_book_rules as w2
+from quant_lab.daily_quant_check import (
+    STATUS_PATH,
+    load_completed_d1,
+    print_briefing,
+    run_daily_check,
+)
+
+warnings.filterwarnings("ignore")
+
+RUNS_DIR = ROOT / "output" / "system_runs"
+LEDGER_PATH = ROOT / "output" / "trials_ledger.jsonl"
+REPORT_HTML = ROOT / "output" / "quant_plots" / "system_report.html"
+MT5_CACHE = ROOT / "output" / "mt5_d1_cache"
+YAHOO_CACHE = ROOT / "output" / "yahoo_cache"
+
+ALLOWED_PROP_CRYPTO = {"ETHUSD", "BTCUSD"}
+
+
+@dataclass(frozen=True)
+class LegConfig:
+    symbol: str
+    strategy: str
+    risk_pct: float
+    yahoo_ticker: Optional[str] = None
+
+
+PORTFOLIO_PRESETS: Dict[str, Tuple[rqe.AccountRules, float, List[LegConfig]]] = {
+    "prop5k": (
+        rqe.AccountRules(
+            size=5000.0, daily_pct=5.0, total_pct=10.0, target_pct=8.0,
+            risk_pct=1.0, reduced_pct=1.0, use_reduced_risk=False,
+            reserve_pct=0.25, margin_fraction=0.20, use_carver_cap=False,
+            use_daily_room_cap=True, sizing_mode="risk_capped_scale",
+            inactivity_days=30, min_trading_days=3,
+        ),
+        2.5,  # max combined open risk % across concurrent legs
+        [
+            LegConfig("ETHUSD", "CARVER_BREAKOUT_40", 1.00, "ETH-USD"),
+            LegConfig("ETHUSD", "RASCHKE_THE_ANTI",   1.00, "ETH-USD"),
+            LegConfig("ETHUSD", "CARVER_BREAKOUT_20", 0.50, "ETH-USD"),
+        ],
+    ),
+    "crypto_basket": (
+        rqe.AccountRules(
+            size=25_000.0, daily_pct=5.0, total_pct=10.0, target_pct=9999.0,
+            risk_pct=0.50, reduced_pct=0.50, use_reduced_risk=False,
+            reserve_pct=0.25, margin_fraction=0.60, use_carver_cap=False,
+            use_daily_room_cap=False, sizing_mode="risk_capped_scale",
+            inactivity_days=3650, min_trading_days=1,
+        ),
+        3.5,
+        [
+            LegConfig("BTCUSD",  "CARVER_BREAKOUT_40", 0.50, "BTC-USD"),
+            LegConfig("ETHUSD",  "CARVER_BREAKOUT_40", 0.50, "ETH-USD"),
+            LegConfig("BNBUSD",  "CARVER_BREAKOUT_40", 0.50, "BNB-USD"),
+            LegConfig("ADAUSD",  "CARVER_BREAKOUT_40", 0.50, "ADA-USD"),
+            LegConfig("DOGEUSD", "CARVER_BREAKOUT_20", 0.50, "DOGE-USD"),
+            LegConfig("AVAXUSD", "CARVER_BREAKOUT_20", 0.50, "AVAX-USD"),
+        ],
+    ),
+}
+
+
+# ---------------------------------------------------------------------------
+# True Bar-by-Bar Shared-Account Portfolio Simulator
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class OpenPos:
+    leg_id: str
+    symbol: str
+    strategy: str
+    side: int
+    entry_date: pd.Timestamp
+    entry_bar_idx: int
+    fill_adj: float
+    stop_px: float
+    lots: float
+    risk_usd: float
+    margin_usd: float
+    fee_usd: float
+    swap_acc: float
+    last_swap_date: pd.Timestamp
+    max_bars: int
+    point_usd: float
+    tick_size: float
+
+
+def simulate_shared_portfolio(
+    leg_inputs: List[Tuple[LegConfig, pd.DataFrame, rqe.InstrumentSpec, rqe.RawSignals]],
+    rules: rqe.AccountRules,
+    scenario: rqe.CostScenario,
+    max_open_risk_pct: float = 2.5,
+    start_ts: Optional[pd.Timestamp] = None,
+    end_ts: Optional[pd.Timestamp] = None,
+    enforce_account_stop: bool = False,
+    enforce_prop_crypto_gate: bool = False,
+) -> Dict:
+    """Bar-by-bar shared-equity, shared-margin, mark-to-market DD portfolio simulator."""
+    if enforce_prop_crypto_gate:
+        for cfg, _, spec, _ in leg_inputs:
+            if spec.asset_class == "crypto" and cfg.symbol not in ALLOWED_PROP_CRYPTO:
+                raise ValueError(f"Prop mode blocks crypto symbol {cfg.symbol!r}; allowed={sorted(ALLOWED_PROP_CRYPTO)}")
+
+    # Align unified UTC calendar index
+    all_dates = sorted(set().union(*(df.index for _, df, _, _ in leg_inputs)))
+    if start_ts is not None:
+        all_dates = [d for d in all_dates if d >= start_ts]
+    if end_ts is not None:
+        all_dates = [d for d in all_dates if d <= end_ts]
+    if not all_dates:
+        raise ValueError("Empty date range for portfolio simulation")
+
+    # Fast timestamp -> row lookup per leg
+    prep = []
+    for cfg, df, spec, sig in leg_inputs:
+        bo = df["Open"].to_numpy(float)
+        bh = df["High"].to_numpy(float)
+        bl = df["Low"].to_numpy(float)
+        bc = df["Close"].to_numpy(float)
+        raw_sp = df["Spread"].shift(1).to_numpy(float) * spec.point
+        prev_c = np.r_[bo[0], bc[:-1]]
+        fb = np.maximum(spec.tick_size, (rqe.DEFAULT_CRYPTO_SPREAD_BPS / 10_000.0) * prev_c) if spec.asset_class == "crypto" else rqe.spread_floor_price(spec)
+        sp = np.where(np.isfinite(raw_sp) & (raw_sp > 0), np.maximum(raw_sp, spec.tick_size), fb) * scenario.spread_mult
+        ts_map = {ts: i for i, ts in enumerate(df.index)}
+        prep.append((f"{cfg.symbol}:{cfg.strategy}", cfg, spec, sig, bo, bh, bl, bc, sp, ts_map))
+
+    balance = rules.size
+    peak_eq = rules.size
+    max_dd_usd = 0.0
+    overall_floor = rules.size * (1.0 - rules.total_pct / 100.0)
+    daily_floor = rules.size * (1.0 - rules.daily_pct / 100.0)
+    open_positions: Dict[str, OpenPos] = {}
+    trades: List[dict] = []
+    equity_curve: List[Tuple[str, float, float]] = []  # (date, equity, dd_pct)
+    counts = {"entries": 0, "skipped_margin": 0, "skipped_open_risk": 0, "skipped_size": 0, "skipped_busy": 0}
+    outcome = "open"
+    day_bar = 0
+    slip_mult = 0.5 * scenario.slippage_ticks_rt
+
+    for d in all_dates:
+        day_bar += 1
+        # Mark-to-market open equity at start-of-day Open for FundingPips daily floor
+        open_mtm = 0.0
+        for pos in open_positions.values():
+            p_item = next(x for x in prep if x[0] == pos.leg_id)
+            _, _, spec, _, bo, _, _, _, sp, ts_map = p_item
+            idx = ts_map.get(d)
+            if idx is not None:
+                if d > pos.last_swap_date:
+                    pos.swap_acc += rqe.compute_overnight_swap_usd(spec, pos.side, pos.last_swap_date, d, pos.fill_adj, pos.point_usd, scenario) * pos.lots
+                    pos.last_swap_date = d
+                mark_px = bo[idx] if pos.side > 0 else (bo[idx] + sp[idx])
+                open_mtm += (mark_px - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
+        anchor = max(balance, balance + open_mtm)
+        daily_floor = math.ceil(anchor * (1.0 - rules.daily_pct / 100.0) * 100.0 - 1e-8) / 100.0
+
+        # 1. Process exits & intrabar stops for open positions
+        to_close: List[Tuple[str, float, str, float]] = []
+        worst_open_pnl = 0.0
+        for leg_id, pos in list(open_positions.items()):
+            p_item = next(x for x in prep if x[0] == leg_id)
+            _, _, spec, sig, bo, bh, bl, bc, sp, ts_map = p_item
+            idx = ts_map.get(d)
+            if idx is None:
+                continue
+            slip_half = slip_mult * spec.tick_size
+            held = idx - pos.entry_bar_idx
+            if held > 0:
+                if pos.max_bars > 0 and held >= pos.max_bars:
+                    px = bo[idx] + (-slip_half if pos.side > 0 else sp[idx] + slip_half)
+                    to_close.append((leg_id, px, "time", bo[idx])); continue
+                if sig.exit_signal[idx] * pos.side < 0:
+                    px = bo[idx] + (-slip_half if pos.side > 0 else sp[idx] + slip_half)
+                    to_close.append((leg_id, px, "rule", bo[idx])); continue
+            if pos.side > 0:
+                adv_px = bl[idx]
+                stop_hit = adv_px <= pos.stop_px
+                eff_fill = (min(bo[idx], pos.stop_px) if held > 0 else pos.stop_px) - slip_half
+            else:
+                adv_px = bh[idx] + sp[idx]
+                stop_hit = adv_px >= pos.stop_px
+                eff_fill = (max(bo[idx] + sp[idx], pos.stop_px) if held > 0 else pos.stop_px) + slip_half
+            w_pnl = ((eff_fill if stop_hit else adv_px) - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
+            worst_open_pnl += w_pnl
+            if stop_hit:
+                to_close.append((leg_id, eff_fill, "stop", adv_px))
+
+        for leg_id, exit_px, reason, _ in to_close:
+            pos = open_positions.pop(leg_id)
+            net_usd = (exit_px - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
+            balance += net_usd
+            trades.append({
+                "leg": leg_id, "symbol": pos.symbol, "strategy": pos.strategy,
+                "side": "LONG" if pos.side > 0 else "SHORT",
+                "entry": str(pos.entry_date.date()), "exit": str(d.date()),
+                "reason": reason, "lots": pos.lots, "risk_usd": round(pos.risk_usd, 2),
+                "swap_usd": round(pos.swap_acc, 2), "net_usd": round(net_usd, 2),
+                "r": round(net_usd / pos.risk_usd, 3) if pos.risk_usd > 0 else 0.0,
+            })
+
+        # 2. Process new entries using shared margin & open-risk budget
+        for leg_id, cfg, spec, sig, bo, bh, bl, bc, sp, ts_map in prep:
+            idx = ts_map.get(d)
+            if idx is None:
+                continue
+            s = int(sig.side[idx])
+            if s == 0:
+                continue
+            if leg_id in open_positions:
+                counts["skipped_busy"] += 1
+                continue
+            used_margin = sum(p.margin_usd for p in open_positions.values())
+            open_risk_usd = sum(p.risk_usd for p in open_positions.values())
+            p_entry = bo[idx] if not np.isfinite(sig.entry_price[idx]) else float(sig.entry_price[idx])
+            sl = float(sig.stop_price[idx])
+            if not np.isfinite(p_entry + sl) or (p_entry - sl) * s <= spec.tick_size:
+                counts["skipped_size"] += 1
+                continue
+            leg_rules = rqe.AccountRules(**{**rules.__dict__, "risk_pct": cfg.risk_pct, "reduced_pct": cfg.risk_pct})
+            free_margin = max(0.0, balance - used_margin)
+            lots, loss_per_lot, why = rqe.size_position(
+                balance, balance, daily_floor, free_margin, used_margin,
+                p_entry, sl, float(sp[idx]), 1.0, spec, leg_rules, scenario,
+            )
+            if lots <= 0:
+                if "margin" in why:
+                    counts["skipped_margin"] += 1
+                else:
+                    counts["skipped_size"] += 1
+                continue
+            req_risk_usd = lots * loss_per_lot
+            if open_risk_usd + req_risk_usd > (max_open_risk_pct / 100.0) * balance + 1e-9:
+                counts["skipped_open_risk"] += 1
+                continue
+            req_margin = lots * max(spec.broker_margin_per_lot or 0.0, (p_entry * spec.point_usd) / spec.leverage)
+            slip_half = slip_mult * spec.tick_size
+            fill_adj = p_entry + (sp[idx] + slip_half if s > 0 else -slip_half)
+            fee_usd = rqe.roundtrip_fee_usd(spec, p_entry, spec.point_usd, scenario) * lots
+            open_positions[leg_id] = OpenPos(
+                leg_id=leg_id, symbol=cfg.symbol, strategy=cfg.strategy, side=s,
+                entry_date=d, entry_bar_idx=idx, fill_adj=fill_adj, stop_px=sl,
+                lots=lots, risk_usd=req_risk_usd, margin_usd=req_margin, fee_usd=fee_usd,
+                swap_acc=0.0, last_swap_date=d, max_bars=sig.max_bars,
+                point_usd=spec.point_usd, tick_size=spec.tick_size,
+            )
+            counts["entries"] += 1
+
+        # 3. End-of-day mark-to-market equity & DD tracking
+        eod_mtm = 0.0
+        for pos in open_positions.values():
+            p_item = next(x for x in prep if x[0] == pos.leg_id)
+            _, _, spec, _, _, _, _, bc, sp, ts_map = p_item
+            idx = ts_map.get(d)
+            if idx is not None:
+                mark_px = bc[idx] if pos.side > 0 else (bc[idx] + sp[idx])
+                eod_mtm += (mark_px - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
+        eq = balance + eod_mtm
+        peak_eq = max(peak_eq, eq)
+        dd_usd = peak_eq - eq
+        max_dd_usd = max(max_dd_usd, dd_usd)
+        equity_curve.append((str(d.date()), round(eq, 2), round(100.0 * dd_usd / rules.size, 2)))
+
+        if enforce_account_stop:
+            low_eq = min(eq, balance + worst_open_pnl)
+            if low_eq <= overall_floor:
+                outcome = "total_dd"; break
+            if low_eq <= daily_floor:
+                outcome = "daily_dd"; break
+            if balance >= rules.size * (1.0 + rules.target_pct / 100.0):
+                outcome = "target"; break
+
+    # Force-close open positions at final bar for clean accounting
+    last_d = all_dates[-1]
+    for leg_id, pos in list(open_positions.items()):
+        p_item = next(x for x in prep if x[0] == leg_id)
+        _, _, spec, _, _, _, _, bc, sp, ts_map = p_item
+        idx = ts_map.get(last_d, len(bc) - 1)
+        mark_px = bc[idx] if pos.side > 0 else (bc[idx] + sp[idx])
+        net_usd = (mark_px - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
+        balance += net_usd
+        trades.append({
+            "leg": leg_id, "symbol": pos.symbol, "strategy": pos.strategy,
+            "side": "LONG" if pos.side > 0 else "SHORT",
+            "entry": str(pos.entry_date.date()), "exit": str(last_d.date()),
+            "reason": "cutoff", "lots": pos.lots, "risk_usd": round(pos.risk_usd, 2),
+            "swap_usd": round(pos.swap_acc, 2), "net_usd": round(net_usd, 2),
+            "r": round(net_usd / pos.risk_usd, 3) if pos.risk_usd > 0 else 0.0,
+        })
+
+    net = balance - rules.size
+    months = max(1.0, (pd.Timestamp(equity_curve[-1][0]) - pd.Timestamp(equity_curve[0][0])).days / 30.44)
+    return {
+        "outcome": outcome,
+        "start_balance": rules.size,
+        "end_balance": round(balance, 2),
+        "net_usd": round(net, 2),
+        "net_pct": round(100.0 * net / rules.size, 2),
+        "monthly_pct": round(100.0 * (net / rules.size) / months, 3),
+        "max_dd_usd": round(max_dd_usd, 2),
+        "max_dd_pct": round(100.0 * max_dd_usd / rules.size, 2),
+        "n_trades": len(trades),
+        "counts": counts,
+        "trades": trades,
+        "equity_curve": equity_curve,
+    }
+
+
+def _load_leg_data(cfg: LegConfig) -> Tuple[pd.DataFrame, rqe.InstrumentSpec]:
+    candidates = [
+        (MT5_CACHE / f"{cfg.symbol}_D1.parquet", True),
+        (YAHOO_CACHE / f"{cfg.symbol[:3]}_USD_20y.parquet", False),
+    ]
+    if cfg.yahoo_ticker:
+        safe = cfg.yahoo_ticker.replace("-", "_").replace("=", "_").replace("^", "IDX_")
+        candidates.insert(1, (YAHOO_CACHE / f"{safe}_20y.parquet", False))
+    for path, is_mt5 in candidates:
+        if path.exists():
+            df = rqe.normalize_ohlcv(pd.read_parquet(path), "D1")
+            if is_mt5 and "Spread" in df.columns:
+                df["Spread"] = np.where(df["Spread"] > 0, df["Spread"], np.maximum(1.0, (df["Close"] * 0.0007) / 0.01))
+            tick = 0.0001 if cfg.symbol in ("DOGEUSD", "ADAUSD", "XRPUSD") else 0.01
+            spec = rqe.InstrumentSpec(
+                cfg.symbol, "crypto", tick, tick, 1.0, 0.01, 0.01, 500.0, 1.0, point_usd=1.0,
+                base_ccy=cfg.symbol[:3], quote_ccy="USD", crypto_fee_bps_rt=4.0,
+                swap_long=-18.0, swap_short=0.0, swap_mode="interest_pct", triple_swap_weekday=None,
+            )
+            return df, spec
+    raise FileNotFoundError(f"No cached D1 parquet found for {cfg.symbol}")
+
+
+def cmd_backtest(mode: str, start: str, spread_mult: float, enforce_stop: bool) -> Path:
+    rules, max_open_risk, legs = PORTFOLIO_PRESETS[mode]
+    w2_map = {n: (fn, kw) for n, fn, kw in w2.WAVE2_STRATS}
+    inputs = []
+    for cfg in legs:
+        df, spec = _load_leg_data(cfg)
+        fn, kw = w2_map[cfg.strategy]
+        sig = fn(df, spec, "D1", {"D1": df}, **kw)
+        inputs.append((cfg, df, spec, sig))
+
+    sc = rqe.CostScenario(f"{mode}_{spread_mult:.0f}x", spread_mult, spread_mult, spread_mult, 1.0, False)
+    res = simulate_shared_portfolio(
+        inputs, rules, sc, max_open_risk_pct=max_open_risk,
+        start_ts=pd.Timestamp(start, tz="UTC"),
+        enforce_account_stop=enforce_stop,
+        enforce_prop_crypto_gate=(mode == "prop5k"),
+    )
+
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
+    out_dir = RUNS_DIR / f"{ts}_{mode}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg_hash = hashlib.sha256(json.dumps({"mode": mode, "start": start, "mult": spread_mult, "legs": [asdict(l) for l in legs]}, sort_keys=True).encode()).hexdigest()[:12]
+    payload = {
+        "run_utc": ts, "config_hash": cfg_hash, "mode": mode, "start": start,
+        "spread_mult": spread_mult, "max_open_risk_pct": max_open_risk,
+        "rules": asdict(rules), "legs": [asdict(l) for l in legs], **res,
+    }
+    (out_dir / "portfolio.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    pd.DataFrame(res["trades"]).to_csv(out_dir / "trades.csv", index=False)
+    LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with LEDGER_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"run_utc": ts, "wave": f"system_{mode}", "config_hash": cfg_hash, "m_trials": 1, "net_usd": res["net_usd"], "max_dd_pct": res["max_dd_pct"]}) + "\n")
+
+    print(f"=== Quant System Backtest [{mode}] ({start} -> latest, {spread_mult:.0f}x spread, -18%/yr Long swap) ===")
+    print(f"  Outcome: {res['outcome'].upper()} | Trades: {res['n_trades']} | Skips: {res['counts']}")
+    print(f"  Start: ${res['start_balance']:,.2f} -> End: ${res['end_balance']:,.2f} | Net: ${res['net_usd']:+,.2f} ({res['net_pct']:+.2f}%, {res['monthly_pct']:+.2f}%/mo)")
+    print(f"  Mark-to-Market Max DD: ${res['max_dd_usd']:,.2f} ({res['max_dd_pct']:.2f}% vs {rules.total_pct:.0f}% limit)")
+    print(f"  Saved -> {out_dir}")
+    return out_dir
+
+
+def cmd_report(run_dir: Optional[Path] = None) -> Path:
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    if run_dir is None:
+        dirs = sorted(p for p in RUNS_DIR.glob("*") if (p / "portfolio.json").exists()) if RUNS_DIR.exists() else []
+        if not dirs:
+            raise SystemExit("No saved runs found. Run: python quant_system.py backtest")
+        run_dir = dirs[-1]
+    data = json.loads((run_dir / "portfolio.json").read_text(encoding="utf-8"))
+    eq = pd.DataFrame(data["equity_curve"], columns=["date", "equity", "dd_pct"])
+    eq["date"] = pd.to_datetime(eq["date"])
+
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32], vertical_spacing=0.06,
+                        subplot_titles=(f"Shared-Account Equity (${data['start_balance']:,.0f} -> ${data['end_balance']:,.2f}, Net ${data['net_usd']:+,.2f})", "Underwater Drawdown (%)"))
+    fig.add_trace(go.Scattergl(x=eq["date"], y=eq["equity"], name="Account Equity", line=dict(color="#3fb950", width=2.4)), row=1, col=1)
+    fig.add_hline(y=data["start_balance"], line=dict(color="#8b949e", dash="dot"), row=1, col=1)
+    if data["rules"]["target_pct"] < 100:
+        tgt = data["start_balance"] * (1 + data["rules"]["target_pct"] / 100.0)
+        fig.add_hline(y=tgt, line=dict(color="#f2cc60", dash="dash"), annotation_text=f"+{data['rules']['target_pct']:.0f}% Target", row=1, col=1)
+    fig.add_trace(go.Scattergl(x=eq["date"], y=-eq["dd_pct"], name="Drawdown %", fill="tozeroy", line=dict(color="#f85149", width=1.6)), row=2, col=1)
+    fig.add_hline(y=-data["rules"]["total_pct"], line=dict(color="#f85149", dash="dash"), annotation_text=f"-{data['rules']['total_pct']:.0f}% Limit", row=2, col=1)
+    fig.update_layout(template="plotly_dark", paper_bgcolor="#0d1117", plot_bgcolor="#161b22", height=640, hovermode="x unified",
+                      title=f"Azalyst Alpha X System Report — {data['mode']} ({run_dir.name}, {data['spread_mult']:.0f}x spread)")
+
+    REPORT_HTML.parent.mkdir(parents=True, exist_ok=True)
+    html = f"""<!doctype html><html><head><meta charset="utf-8"><title>Azalyst Alpha X System Report</title>
+<style>body{{margin:0;background:#0d1117;color:#e6edf3;font-family:-apple-system,Segoe UI,sans-serif;padding:18px}}
+.kpi{{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px}}
+.box{{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:10px 14px;min-width:140px}}
+.lbl{{color:#8b949e;font-size:12px}}.val{{font-size:18px;font-weight:700;margin-top:2px}}
+.card{{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:10px}}</style></head><body>
+<h2 style="margin:0 0 12px">Azalyst Alpha X — Unified Quant System ({data['mode']})</h2>
+<div class="kpi">
+  <div class="box"><div class="lbl">Net Profit</div><div class="val" style="color:{'#3fb950' if data['net_usd']>=0 else '#f85149'}">${data['net_usd']:+,.2f} ({data['net_pct']:+.1f}%)</div></div>
+  <div class="box"><div class="lbl">Monthly Avg</div><div class="val">{data['monthly_pct']:+.2f}% / mo</div></div>
+  <div class="box"><div class="lbl">Max Drawdown</div><div class="val">{data['max_dd_pct']:.2f}%</div></div>
+  <div class="box"><div class="lbl">Trades</div><div class="val">{data['n_trades']}</div></div>
+  <div class="box"><div class="lbl">Status</div><div class="val">{data['outcome'].upper()}</div></div>
+</div>
+<div class="card">{fig.to_html(full_html=False, include_plotlyjs='cdn')}</div>
+</body></html>"""
+    REPORT_HTML.write_text(html, encoding="utf-8")
+    print(f"Wrote system report -> {REPORT_HTML} ({REPORT_HTML.stat().st_size/1024:.0f} KB)")
+    return REPORT_HTML
+
+
+def cmd_status() -> None:
+    trials = 0
+    if LEDGER_PATH.exists():
+        for line in LEDGER_PATH.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                trials += int(json.loads(line).get("m_trials", 0))
+    runs = sorted(p for p in RUNS_DIR.glob("*") if (p / "portfolio.json").exists()) if RUNS_DIR.exists() else []
+    print("=== Azalyst Alpha X — System Status ===")
+    print(f"Cumulative logged trials: {trials} (output/trials_ledger.jsonl)")
+    if runs:
+        d = json.loads((runs[-1] / "portfolio.json").read_text(encoding="utf-8"))
+        print(f"Latest shared backtest  : {runs[-1].name} | Net ${d['net_usd']:+,.2f} ({d['net_pct']:+.2f}%) | MaxDD {d['max_dd_pct']:.2f}% | {d['n_trades']} trades")
+    else:
+        print("Latest shared backtest  : none yet (run: python quant_system.py backtest)")
+    if STATUS_PATH.exists():
+        s = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
+        print(f"Latest daily check      : {s['checked_utc']} | inactivity_warn={s['inactivity_warning']} ({s['eth_days_since_any_signal']}d since ETH signal)")
+        for l in s["legs"]:
+            print(f"  - {l['symbol']:6s} {l['strategy']:18s}: {l['action']} ({l['indicator']})")
+    else:
+        print("Latest daily check      : none yet (run: python quant_system.py check)")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Azalyst Alpha X Unified Retail Quant System")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status", help="Show system overview")
+    sub.add_parser("sync", help="Sync FundingPips MT5 data into Parquet lake")
+    p_bt = sub.add_parser("backtest", help="Run true shared-account portfolio backtest")
+    p_bt.add_argument("--mode", choices=list(PORTFOLIO_PRESETS.keys()), default="prop5k")
+    p_bt.add_argument("--start", default="2022-01-01")
+    p_bt.add_argument("--spread-mult", type=float, default=2.0)
+    p_bt.add_argument("--enforce-stop", action="store_true")
+    p_chk = sub.add_parser("check", help="Run daily read-only D1 paper-watch check")
+    p_chk.add_argument("--offline", action="store_true")
+    sub.add_parser("report", help="Render smooth WebGL Plotly report from latest run")
+    args = ap.parse_args()
+
+    if args.cmd == "status":
+        cmd_status()
+    elif args.cmd == "sync":
+        from quant_lab.sync_mt5_data import sync
+        sync(["ETHUSD", "BTCUSD"], ["D1", "H4"])
+    elif args.cmd == "backtest":
+        cmd_backtest(args.mode, args.start, args.spread_mult, args.enforce_stop)
+    elif args.cmd == "check":
+        rep = run_daily_check(offline=args.offline, write_log=True)
+        print_briefing(rep)
+    elif args.cmd == "report":
+        cmd_report()
+
+
+if __name__ == "__main__":
+    main()
