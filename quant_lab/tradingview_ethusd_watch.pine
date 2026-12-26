@@ -1,0 +1,94 @@
+//@version=6
+indicator("Azalyst Alpha X — ETHUSD D1 Watch (B40 + B20 + ANTI)", overlay=true, max_labels_count=200)
+
+// Exact read-only visual & alert mirror of quant_lab/daily_quant_check.py
+// Rules verified on real FundingPips-SIM1 ETHUSD D1 history (2016-2026).
+// WARNING: Visual + alert layer ONLY. Verify exact $5k lot size, live spread,
+// and -18%/yr Long swap in quant_lab/daily_quant_check.py (TV ignores prop DD/swaps).
+
+entryTh   = input.float(8.0, "Carver Breakout entry threshold (+/-)", minval=1.0, maxval=20.0)
+atrLen    = input.int(14, "ATR period", minval=1)
+stopMult  = input.float(2.5, "Breakout protective stop (x ATR)", minval=0.5)
+showB20   = input.bool(true, "Show Carver Breakout 20 signals")
+showAnti  = input.bool(true, "Show Raschke The Anti signals")
+
+// --- CARVER_M02_R03: Breakout oscillator scaled [-20, +20] ---
+// Explicit literal periods keep Pine v6 strict simple-int type rules happy.
+rmax40 = ta.highest(close, 40)
+rmin40 = ta.lowest(close, 40)
+raw40  = 40.0 * ((close - 0.5 * (rmax40 + rmin40)) / math.max(rmax40 - rmin40, syminfo.mintick))
+fc40   = math.max(-20.0, math.min(20.0, ta.ema(raw40, 10) * 0.7037))
+
+rmax20 = ta.highest(close, 20)
+rmin20 = ta.lowest(close, 20)
+raw20  = 40.0 * ((close - 0.5 * (rmax20 + rmin20)) / math.max(rmax20 - rmin20, syminfo.mintick))
+fc20   = math.max(-20.0, math.min(20.0, ta.ema(raw20, 5) * 0.6743))
+
+// Confirmed-bar-close triggers (zero repaint!)
+b40Long  = barstate.isconfirmed and fc40 >= entryTh and nz(fc40[1]) < entryTh
+b40Short = barstate.isconfirmed and fc40 <= -entryTh and nz(fc40[1]) > -entryTh
+b40ExitL = barstate.isconfirmed and fc40 <= 0.0 and nz(fc40[1]) > 0.0
+b40ExitS = barstate.isconfirmed and fc40 >= 0.0 and nz(fc40[1]) < 0.0
+
+b20Long  = showB20 and barstate.isconfirmed and fc20 >= entryTh and nz(fc20[1]) < entryTh
+b20Short = showB20 and barstate.isconfirmed and fc20 <= -entryTh and nz(fc20[1]) > -entryTh
+
+// --- RASCHKE_CH09_R01: The Anti (Slow Stoch 7, 4, 10) ---
+ll7   = ta.lowest(low, 7)
+hh7   = ta.highest(high, 7)
+rawK  = 100.0 * (close - ll7) / math.max(hh7 - ll7, syminfo.mintick)
+kSlow = ta.sma(rawK, 4)
+dSlow = ta.sma(kSlow, 10)
+dk    = kSlow - kSlow[1]
+dd    = dSlow - dSlow[1]
+oppL  = dd > 0 and dk < 0
+oppS  = dd < 0 and dk > 0
+antiLong  = showAnti and barstate.isconfirmed and oppL[1] and oppL[2] and oppL[3] and dd > 0 and dk > 0 and close > high[1]
+antiShort = showAnti and barstate.isconfirmed and oppS[1] and oppS[2] and oppS[3] and dd < 0 and dk < 0 and close < low[1]
+
+// Reference ATR stop levels plotted only on entry bar
+atrV = ta.atr(atrLen)
+plotshape(b40Long,  title="B40 LONG",  style=shape.triangleup,   location=location.belowbar, color=color.new(#3fb950, 0), size=size.small, text="B40 L")
+plotshape(b40Short, title="B40 SHORT", style=shape.triangledown, location=location.abovebar, color=color.new(#f85149, 0), size=size.small, text="B40 S")
+plotshape(b20Long,  title="B20 LONG",  style=shape.circle,       location=location.belowbar, color=color.new(#58a6ff, 10), size=size.tiny,  text="B20")
+plotshape(b20Short, title="B20 SHORT", style=shape.circle,       location=location.abovebar, color=color.new(#58a6ff, 10), size=size.tiny,  text="B20")
+plotshape(antiLong, title="ANTI LONG", style=shape.diamond,      location=location.belowbar, color=color.new(#bc8cff, 0), size=size.tiny,  text="ANTI")
+plotshape(antiShort,title="ANTI SHORT",style=shape.diamond,      location=location.abovebar, color=color.new(#bc8cff, 0), size=size.tiny,  text="ANTI")
+
+// Highlight stop distance line on latest active B40 regime
+var float activeStop = na
+if b40Long
+    activeStop := close - stopMult * atrV
+else if b40Short
+    activeStop := close + stopMult * atrV
+else if b40ExitL or b40ExitS
+    activeStop := na
+plot(activeStop, "B40 Ref Stop (2.5x ATR)", color=color.new(#f2cc60, 20), style=plot.style_linebr, linewidth=2)
+
+// Subtle regime background for active Breakout 40 forecast
+bgcolor(fc40 >= entryTh ? color.new(#3fb950, 92) : fc40 <= -entryTh ? color.new(#f85149, 92) : na)
+
+// Clean status table (top-right)
+var table tbl = table.new(position.top_right, 2, 5, bgcolor=color.new(#0d1117, 10), border_color=#30363d, border_width=1)
+if barstate.islast
+    table.cell(tbl, 0, 0, "Alpha X Watch", text_color=#e6edf3, text_size=size.small, bgcolor=#161b22)
+    table.cell(tbl, 1, 0, syminfo.ticker + " " + timeframe.period, text_color=#58a6ff, text_size=size.small, bgcolor=#161b22)
+    table.cell(tbl, 0, 1, "B40 forecast", text_color=#8b949e, text_size=size.small)
+    table.cell(tbl, 1, 1, str.tostring(fc40, "#0.0") + (math.abs(fc40) >= entryTh ? " [ACTIVE]" : " [FLAT]"),
+               text_color=fc40 >= entryTh ? #3fb950 : fc40 <= -entryTh ? #f85149 : #e6edf3, text_size=size.small)
+    table.cell(tbl, 0, 2, "B20 forecast", text_color=#8b949e, text_size=size.small)
+    table.cell(tbl, 1, 2, str.tostring(fc20, "#0.0"), text_color=fc20 >= entryTh ? #58a6ff : fc20 <= -entryTh ? #f85149 : #e6edf3, text_size=size.small)
+    table.cell(tbl, 0, 3, "ANTI K / D", text_color=#8b949e, text_size=size.small)
+    table.cell(tbl, 1, 3, str.tostring(kSlow, "#0.0") + " / " + str.tostring(dSlow, "#0.0"), text_color=#bc8cff, text_size=size.small)
+    table.cell(tbl, 0, 4, "ATR(14) / 2.5x", text_color=#8b949e, text_size=size.small)
+    table.cell(tbl, 1, 4, str.tostring(atrV, "#0.0") + " / " + str.tostring(stopMult * atrV, "#0.0"), text_color=#f2cc60, text_size=size.small)
+
+// Alert conditions (choose "Once Per Bar Close" in TradingView!)
+alertcondition(b40Long,   "Alpha X: B40 LONG",   "ETHUSD D1 CARVER_BREAKOUT_40 NEW LONG (paper-watch — check daily_quant_check.py for sizing)")
+alertcondition(b40Short,  "Alpha X: B40 SHORT",  "ETHUSD D1 CARVER_BREAKOUT_40 NEW SHORT (paper-watch — check daily_quant_check.py for sizing)")
+alertcondition(b40ExitL,  "Alpha X: B40 EXIT L", "ETHUSD D1 CARVER_BREAKOUT_40 EXIT LONG (forecast <= 0)")
+alertcondition(b40ExitS,  "Alpha X: B40 EXIT S", "ETHUSD D1 CARVER_BREAKOUT_40 EXIT SHORT (forecast >= 0)")
+alertcondition(b20Long,   "Alpha X: B20 LONG",   "ETHUSD D1 CARVER_BREAKOUT_20 NEW LONG (paper-watch)")
+alertcondition(b20Short,  "Alpha X: B20 SHORT",  "ETHUSD D1 CARVER_BREAKOUT_20 NEW SHORT (paper-watch)")
+alertcondition(antiLong,  "Alpha X: ANTI LONG",  "ETHUSD D1 RASCHKE_THE_ANTI NEW LONG (paper-watch, max 4 bars)")
+alertcondition(antiShort, "Alpha X: ANTI SHORT", "ETHUSD D1 RASCHKE_THE_ANTI NEW SHORT (paper-watch, max 4 bars)")
