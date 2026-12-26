@@ -80,21 +80,24 @@ COST_SCENARIOS: Dict[str, CostScenario] = {
     "stress_3x_news": CostScenario("stress_3x_news", 3.0, 3.0, 2.0, 3.0, False),
 }
 
+DEFAULT_CRYPTO_SPREAD_BPS: float = 15.0  # 0.15% realistic CFD crypto spread floor (scales with price)
 DEFAULT_SPREAD_FLOOR_UNITS: Dict[str, float] = {
     "forex": 1.2,            # pips (conservative CFD floor when Spread==0/NaN)
     "precious_metals": 25.0, # ticks ($0.25/oz gold)
     "energies": 4.0,         # ticks ($0.04/bbl oil)
     "equity_indices": 1.5,   # index pts (overridden per symbol below)
-    "crypto": 20.0,          # ticks
+    "crypto": 20.0,          # fallback ticks only when ref_price is omitted
 }
 SYMBOL_MIN_SPREAD_PRICE: Dict[str, float] = {
     "NDX100": 1.8, "DJI30": 3.0, "SPX500": 0.6, "GER40": 1.5, "JP225": 8.0, "STX50": 1.5, "FTSE100": 1.5,
 }
 
 
-def spread_floor_price(spec: InstrumentSpec) -> float:
+def spread_floor_price(spec: InstrumentSpec, ref_price: Optional[float] = None) -> float:
     if spec.symbol in SYMBOL_MIN_SPREAD_PRICE:
         return SYMBOL_MIN_SPREAD_PRICE[spec.symbol]
+    if spec.asset_class == "crypto" and ref_price is not None and math.isfinite(ref_price) and ref_price > 0:
+        return max(spec.tick_size, (DEFAULT_CRYPTO_SPREAD_BPS / 10_000.0) * float(ref_price))
     units = DEFAULT_SPREAD_FLOOR_UNITS.get(spec.asset_class, 2.0)
     unit_px = spec.pip_size if spec.asset_class == "forex" else spec.tick_size
     return units * unit_px
@@ -143,8 +146,9 @@ def default_instrument_spec(symbol: str, asset_class: str) -> InstrumentSpec:
             commission_rt_per_lot=10.0, swap_long=-15.0, swap_short=-10.0, swap_mode="points", triple_swap_weekday=2,
         )
     if asset_class == "crypto":
+        tick = 0.0001 if any(k in symbol.upper() for k in ("XRP", "DOGE", "ADA", "TRX", "XLM")) else 0.01
         return InstrumentSpec(
-            symbol, asset_class, 0.01, 0.01, 1.0, 0.01, 0.01, 50.0, 1.0, point_usd=1.0,
+            symbol, asset_class, tick, tick, 1.0, 0.01, 0.01, 50.0, 1.0, point_usd=1.0,
             base_ccy=symbol[:3], quote_ccy="USD",
             crypto_fee_bps_rt=4.0, swap_long=-10.0, swap_short=-10.0, swap_mode="interest_pct", triple_swap_weekday=None,
         )
@@ -681,7 +685,13 @@ def simulate_single(
     bo, bh, bl, bc = (df[k].to_numpy(float) for k in OHLC_COLS)
     raw_sp = df["Spread"].shift(1).to_numpy(float) * spec.point
     if use_spread_floors:
-        floor_px = spread_floor_price(spec) if default_spread_ticks is None else default_spread_ticks * spec.tick_size
+        if default_spread_ticks is not None:
+            floor_px: np.ndarray | float = default_spread_ticks * spec.tick_size
+        elif spec.asset_class == "crypto":
+            prev_c = np.r_[bo[0], bc[:-1]]
+            floor_px = np.maximum(spec.tick_size, (DEFAULT_CRYPTO_SPREAD_BPS / 10_000.0) * prev_c)
+        else:
+            floor_px = spread_floor_price(spec)
         sp = np.where(np.isfinite(raw_sp) & (raw_sp > 0), np.maximum(raw_sp, floor_px), floor_px) * scenario.spread_mult
     else:
         fb = (2.0 if default_spread_ticks is None else default_spread_ticks) * spec.tick_size
@@ -750,9 +760,13 @@ def simulate_single(
         slip_half = 0.5 * spec.tick_size * scenario.slippage_ticks_rt
         fill_adj = p + (sp[j] + slip_half if s > 0 else -slip_half)
         fee_est = roundtrip_fee_usd(spec, p, spec.point_usd, scenario) * lots
+        swap_acc = 0.0
+        prev_dk = dates[j]
         for k in range(j, hi):
             dk = dates[k]
-            swap_acc = compute_overnight_swap_usd(spec, s, dates[j], dk, p, spec.point_usd, scenario) * lots
+            if dk > prev_dk:
+                swap_acc += compute_overnight_swap_usd(spec, s, prev_dk, dk, p, spec.point_usd, scenario) * lots
+                prev_dk = dk
             if dk != cur_day:
                 cur_day = dk
                 mark_px = bo[k] if s > 0 else (bo[k] + sp[k])

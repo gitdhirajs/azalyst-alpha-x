@@ -255,9 +255,12 @@ def test_p1_shortlist_registry_spread_floor_stress_replay_and_null_seed():
     r2 = rqe.replay_stress_on_base_fills(rb, df, ndx, "H1", sig_r, rules=rqe.AccountRules(use_carver_cap=False), scenario=rqe.COST_SCENARIOS["stress_2x"])
     assert len(r2.trades) == len(rb.trades) and r2.end_balance <= rb.end_balance + 1e-9
 
-    # #3: Spread==0 uses realistic symbol/asset spread floor (1.8 pts NDX100, 1.2 pips FX)
+    # #3: Spread==0 uses realistic symbol/asset spread floor (1.8 pts NDX100, 1.2 pips FX, 15 bps crypto)
     assert rqe.spread_floor_price(ndx) == pytest.approx(1.8)
     assert rqe.spread_floor_price(EURUSD) == pytest.approx(0.00012)
+    xrp = rqe.default_instrument_spec("XRPUSD", "crypto")
+    assert rqe.spread_floor_price(xrp, ref_price=0.50) == pytest.approx(0.00075)
+    assert rqe.spread_floor_price(BTCUSD, ref_price=90_000.0) == pytest.approx(135.0)
 
     # #5: Non-crypto daily_returns excludes Sat/Sun zero-padding rows
     assert all(d.weekday() < 5 for d in rb.daily_returns.index)
