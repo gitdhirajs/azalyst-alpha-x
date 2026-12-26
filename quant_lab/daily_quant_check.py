@@ -39,45 +39,53 @@ ACCOUNT_SIZE = 5000.0
 DEFAULT_RISK_PCT = 1.0  # per active strategy leg (max 2% if B40 + ANTI align)
 MARGIN_CAP_FRACTION = 0.20  # $1,000 cap on $5,000
 INACTIVITY_WARN_DAYS = 25   # warn 5 days before FundingPips 30-day inactivity rule
+FORWARD_CHECKPOINT_DATE = "2026-12-27"  # 3-4 month paper-watch start (no tweaking!)
+REVIEW_TARGET_RANGE = "2027-03-27 to 2027-04-26"
 JOURNAL_PATH = ROOT / "output" / "daily_journal.jsonl"
 STATUS_PATH = ROOT / "output" / "daily_status.json"
 MT5_CACHE = ROOT / "output" / "mt5_d1_cache"
+MT5_LAKE = ROOT / "output" / "mt5_lake"
 YAHOO_CACHE = ROOT / "output" / "yahoo_cache"
 
 WATCH_LEGS = [
-    ("ETHUSD", "CARVER_BREAKOUT_40", "ALLOWED", 1.00),
-    ("ETHUSD", "CARVER_BREAKOUT_20", "ALLOWED", 0.50),
-    ("ETHUSD", "RASCHKE_THE_ANTI",   "ALLOWED", 1.00),
-    ("BTCUSD", "CARVER_BREAKOUT_40", "MONITOR_MARGIN_WALL", 1.00),
+    ("ETHUSD", "TURTLE_55_20",       "ALLOWED",             0.35, "D1"),
+    ("ETHUSD", "TURTLE_55_20",       "ALLOWED",             0.30, "H4"),
+    ("ETHUSD", "CARVER_BREAKOUT_40", "ALLOWED",             0.75, "D1"),
+    ("ETHUSD", "RASCHKE_THE_ANTI",   "ALLOWED",             0.75, "D1"),
+    ("BTCUSD", "CARVER_BREAKOUT_40", "MONITOR_MARGIN_WALL", 1.00, "D1"),
 ]
 
 
-def load_completed_d1(symbol: str, offline: bool = False) -> Tuple[pd.DataFrame, rqe.InstrumentSpec, str, Dict[str, Any]]:
-    """Return completed D1 OHLCV, spec, source label, and live quote metadata."""
-    meta: Dict[str, Any] = {"source": "cache", "live_spread_bps": None, "margin_min_usd": None}
+def load_completed_bars(symbol: str, tf: str = "D1", offline: bool = False) -> Tuple[pd.DataFrame, rqe.InstrumentSpec, str, Dict[str, Any]]:
+    """Return completed OHLCV bars for tf ('D1' or 'H4'), spec, source label, and live quote metadata."""
+    meta: Dict[str, Any] = {"source": "cache", "tf": tf, "live_spread_bps": None, "margin_min_usd": None}
     if not offline:
         try:
             import MetaTrader5 as mt5
+            tf_mt5 = mt5.TIMEFRAME_H4 if tf == "H4" else mt5.TIMEFRAME_D1
             if mt5.initialize():
                 try:
                     mt5.symbol_select(symbol, True)
-                    rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_D1, 1, 600)
+                    rates = mt5.copy_rates_from_pos(symbol, tf_mt5, 1, 600)
                     info = mt5.symbol_info(symbol)
                     tick = mt5.symbol_info_tick(symbol)
                     if rates is not None and len(rates) >= 120 and info is not None:
                         df = pd.DataFrame(rates)
-                        df.index = pd.DatetimeIndex(pd.to_datetime(df["time"], unit="s", utc=True)).normalize()
+                        idx = pd.DatetimeIndex(pd.to_datetime(df["time"], unit="s", utc=True))
+                        df.index = idx.normalize() if tf == "D1" else idx
                         df = rqe.normalize_ohlcv(
                             df.rename(columns={"open": "Open", "high": "High", "low": "Low", "close": "Close", "tick_volume": "Volume", "spread": "Spread"})
                             [["Open", "High", "Low", "Close", "Volume", "Spread"]],
-                            "D1",
+                            tf,
                         )
                         bid = tick.bid if tick else 0.0
                         ask = tick.ask if tick else 0.0
                         sp_bps = ((ask - bid) / bid * 10_000.0) if (bid > 0 and ask >= bid) else None
                         m_min = mt5.order_calc_margin(mt5.ORDER_TYPE_BUY, symbol, info.volume_min, ask) if ask > 0 else None
+                        pt_usd = float(info.trade_contract_size) if getattr(info, "currency_profit", "") == "USD" else 1.0
                         meta = {
                             "source": "MT5_LIVE",
+                            "tf": tf,
                             "live_spread_bps": round(sp_bps, 2) if sp_bps is not None else None,
                             "margin_min_usd": round(m_min, 2) if m_min is not None else None,
                             "swap_long": info.swap_long,
@@ -86,7 +94,7 @@ def load_completed_d1(symbol: str, offline: bool = False) -> Tuple[pd.DataFrame,
                         }
                         spec = rqe.InstrumentSpec(
                             symbol, "crypto", info.trade_tick_size, info.point, info.trade_contract_size,
-                            info.volume_min, info.volume_step, info.volume_max, 1.0, point_usd=1.0,
+                            info.volume_min, info.volume_step, info.volume_max, 1.0, point_usd=pt_usd,
                             base_ccy=symbol[:3], quote_ccy="USD", crypto_fee_bps_rt=4.0,
                             swap_long=min(0.0, info.swap_long), swap_short=min(0.0, info.swap_short),
                             swap_mode="interest_pct", triple_swap_weekday=None,
@@ -98,29 +106,50 @@ def load_completed_d1(symbol: str, offline: bool = False) -> Tuple[pd.DataFrame,
         except Exception as exc:
             meta["mt5_error"] = str(exc)
 
-    # Offline cache fallback (MT5 cache preferred, Yahoo cache backup)
-    candidates = [
-        (MT5_CACHE / f"{symbol}_D1.parquet", "MT5_CACHE"),
-        (YAHOO_CACHE / f"{symbol[:3]}_USD_20y.parquet", "YAHOO_CACHE"),
-    ]
+    # Offline cache fallback (MT5 lake preferred, MT5 D1 cache / Yahoo backup)
+    candidates = [(MT5_LAKE / f"{symbol}_{tf}.parquet", "MT5_LAKE")]
+    if tf == "D1":
+        candidates.append((MT5_CACHE / f"{symbol}_D1.parquet", "MT5_CACHE"))
+        candidates.append((YAHOO_CACHE / f"{symbol[:3]}_USD_20y.parquet", "YAHOO_CACHE"))
     for path, lbl in candidates:
         if path.exists():
-            df = rqe.normalize_ohlcv(pd.read_parquet(path), "D1").tail(600)
+            df = rqe.normalize_ohlcv(pd.read_parquet(path), tf).tail(600)
             spec = rqe.default_instrument_spec(symbol, "crypto")
             spec = rqe.InstrumentSpec(**{**spec.__dict__, "swap_long": -18.0, "swap_short": 0.0})
             meta["source"] = lbl
             return df, spec, lbl, meta
-    raise FileNotFoundError(f"No live MT5 or cached D1 data available for {symbol}")
+    raise FileNotFoundError(f"No live MT5 or cached {tf} data available for {symbol}")
+
+
+def load_completed_d1(symbol: str, offline: bool = False) -> Tuple[pd.DataFrame, rqe.InstrumentSpec, str, Dict[str, Any]]:
+    return load_completed_bars(symbol, tf="D1", offline=offline)
+
+
+def _gen_turtle_sig(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Dict,
+                    n_in: int = 55, n_out: int = 20, stop_atr: float = 2.5) -> rqe.RawSignals:
+    c = df["Close"]
+    a14 = atr(df, 14).shift(1).to_numpy(float)
+    hi_in = c.rolling(n_in, min_periods=n_in).max().shift(1)
+    lo_in = c.rolling(n_in, min_periods=n_in).min().shift(1)
+    hi_out = c.rolling(n_out, min_periods=n_out).max().shift(1)
+    lo_out = c.rolling(n_out, min_periods=n_out).min().shift(1)
+    side_t = np.where(c > hi_in, 1.0, np.where(c < lo_in, -1.0, 0.0))
+    exit_t = np.where(c < lo_out, -1.0, np.where(c > hi_out, 1.0, 0.0))
+    side = np.r_[0.0, side_t[:-1]]
+    exit_s = np.r_[0.0, exit_t[:-1]]
+    stop = np.where(side != 0.0, df["Open"].to_numpy(float) - side * stop_atr * a14, np.nan)
+    return rqe.RawSignals(side, np.full(len(df), np.nan), stop, 0.0, exit_s, max_bars=0)
 
 
 def evaluate_leg(df: pd.DataFrame, spec: rqe.InstrumentSpec, strategy: str, risk_pct: float,
-                 account_size: float = ACCOUNT_SIZE) -> Dict[str, Any]:
+                 account_size: float = ACCOUNT_SIZE, tf: str = "D1") -> Dict[str, Any]:
     """Evaluate latest completed bar signal, position state, sizing, and inactivity gap."""
     w2_map = {n: (fn, kw) for n, fn, kw in w2.WAVE2_STRATS}
+    w2_map["TURTLE_55_20"] = (_gen_turtle_sig, dict(n_in=55, n_out=20, stop_atr=2.5))
     fn, kw = w2_map[strategy]
-    sig = fn(df, spec, "D1", {"D1": df}, **kw)
+    sig = fn(df, spec, tf, {tf: df}, **kw)
 
-    last_bar_date = str(df.index[-1].date())
+    last_bar_date = str(df.index[-1])[:16] if tf != "D1" else str(df.index[-1].date())
     last_close = float(df["Close"].iloc[-1])
     atr14 = float(atr(df, 14).iloc[-1])
 
@@ -131,7 +160,7 @@ def evaluate_leg(df: pd.DataFrame, spec: rqe.InstrumentSpec, strategy: str, risk
         reserve_pct=0.25, margin_fraction=MARGIN_CAP_FRACTION, use_carver_cap=False,
         use_daily_room_cap=True, sizing_mode="risk_capped_scale",
     )
-    res = rqe.simulate_single(df, spec, "D1", strategy, sig, rules=rules, scenario=rqe.COST_SCENARIOS["base"])
+    res = rqe.simulate_single(df, spec, tf, strategy, sig, rules=rules, scenario=rqe.COST_SCENARIOS["base"])
     last_signal_side = int(sig.side[-1])
     last_exit_sig = int(sig.exit_signal[-1])
 
@@ -147,7 +176,14 @@ def evaluate_leg(df: pd.DataFrame, spec: rqe.InstrumentSpec, strategy: str, risk
 
     # Compute exact indicator readings for plain-English context
     extra = ""
-    if strategy.startswith("CARVER_BREAKOUT"):
+    if strategy == "TURTLE_55_20":
+        hi55 = float(df["Close"].rolling(55).max().shift(1).iloc[-1])
+        lo55 = float(df["Close"].rolling(55).min().shift(1).iloc[-1])
+        hi20 = float(df["Close"].rolling(20).max().shift(1).iloc[-1])
+        lo20 = float(df["Close"].rolling(20).min().shift(1).iloc[-1])
+        extra = f"55[{lo55:.1f}..{hi55:.1f}] 20ex[{lo20:.1f}..{hi20:.1f}]"
+        stop_dist = 2.5 * atr14
+    elif strategy.startswith("CARVER_BREAKOUT"):
         lb = kw["lookback"]
         rmax = df["Close"].rolling(lb).max()
         rmin = df["Close"].rolling(lb).min()
@@ -194,6 +230,7 @@ def evaluate_leg(df: pd.DataFrame, spec: rqe.InstrumentSpec, strategy: str, risk
 
     return {
         "symbol": spec.symbol,
+        "tf": tf,
         "strategy": strategy,
         "risk_pct": risk_pct,
         "last_bar_date": last_bar_date,
@@ -213,16 +250,17 @@ def evaluate_leg(df: pd.DataFrame, spec: rqe.InstrumentSpec, strategy: str, risk
 
 def run_daily_check(offline: bool = False, write_log: bool = True) -> Dict[str, Any]:
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    cache: Dict[str, Tuple[pd.DataFrame, rqe.InstrumentSpec, str, Dict[str, Any]]] = {}
+    cache: Dict[Tuple[str, str], Tuple[pd.DataFrame, rqe.InstrumentSpec, str, Dict[str, Any]]] = {}
     leg_reports: List[Dict[str, Any]] = []
     meta_by_sym: Dict[str, Dict[str, Any]] = {}
 
-    for sym, strat, rule_tag, risk_pct in WATCH_LEGS:
-        if sym not in cache:
-            cache[sym] = load_completed_d1(sym, offline=offline)
-            meta_by_sym[sym] = cache[sym][3]
-        df, spec, src, _ = cache[sym]
-        rep = evaluate_leg(df, spec, strat, risk_pct)
+    for sym, strat, rule_tag, risk_pct, tf in WATCH_LEGS:
+        key = (sym, tf)
+        if key not in cache:
+            cache[key] = load_completed_bars(sym, tf=tf, offline=offline)
+            meta_by_sym[f"{sym}_{tf}"] = cache[key][3]
+        df, spec, src, _ = cache[key]
+        rep = evaluate_leg(df, spec, strat, risk_pct, tf=tf)
         rep["account_rule"] = rule_tag
         rep["data_source"] = src
         leg_reports.append(rep)
@@ -231,19 +269,24 @@ def run_daily_check(offline: bool = False, write_log: bool = True) -> Dict[str, 
     eth_primary_days = min(r["days_since_signal"] for r in leg_reports if r["symbol"] == "ETHUSD")
     inactivity_warning = eth_primary_days >= INACTIVITY_WARN_DAYS
     today_utc = datetime.now(timezone.utc).date()
+    cp_dt = datetime.strptime(FORWARD_CHECKPOINT_DATE, "%Y-%m-%d").date()
+    days_elapsed = max(0, (today_utc - cp_dt).days)
     stale_bars = []
     for r in leg_reports:
-        bar_dt = datetime.strptime(r["last_bar_date"], "%Y-%m-%d").date()
+        bar_dt = datetime.strptime(r["last_bar_date"][:10], "%Y-%m-%d").date()
         age_days = (today_utc - bar_dt).days
         r["bar_age_days"] = age_days
         r["stale_bar"] = age_days > 2
         if r["stale_bar"]:
-            stale_bars.append(f"{r['symbol']}({r['last_bar_date']}, {age_days}d old)")
+            stale_bars.append(f"{r['symbol']}_{r['tf']}({r['last_bar_date']}, {age_days}d old)")
 
     report = {
         "checked_utc": now_utc,
         "account_size_usd": ACCOUNT_SIZE,
         "mode": "PAPER_WATCH_ONLY_NO_ORDERS",
+        "forward_checkpoint_start": FORWARD_CHECKPOINT_DATE,
+        "forward_days_elapsed": days_elapsed,
+        "review_target_window": REVIEW_TARGET_RANGE,
         "eth_days_since_any_signal": eth_primary_days,
         "inactivity_warning": inactivity_warning,
         "stale_bar_warning": bool(stale_bars),
@@ -258,7 +301,7 @@ def run_daily_check(offline: bool = False, write_log: bool = True) -> Dict[str, 
         with JOURNAL_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps({
                 "checked_utc": now_utc,
-                "legs": [{k: r[k] for k in ("symbol", "strategy", "last_bar_date", "last_close", "action", "indicator", "proposed_lots", "est_risk_usd")} for r in leg_reports],
+                "legs": [{k: r[k] for k in ("symbol", "tf", "strategy", "last_bar_date", "last_close", "action", "indicator", "proposed_lots", "est_risk_usd")} for r in leg_reports],
             }) + "\n")
 
     return report
@@ -267,13 +310,16 @@ def run_daily_check(offline: bool = False, write_log: bool = True) -> Dict[str, 
 def print_briefing(report: Dict[str, Any]) -> None:
     print(f"=== Azalyst Alpha X | Daily Quant Briefing ({report['checked_utc']}) ===")
     print(f"Mode: {report['mode']} | Account: ${report['account_size_usd']:,.0f}")
+    if "forward_checkpoint_start" in report:
+        print(f"Forward Paper-Watch: Day {report['forward_days_elapsed']} since {report['forward_checkpoint_start']} (3-4mo review: {report['review_target_window']})")
     if report["inactivity_warning"]:
         print(f"WARNING: {report['eth_days_since_any_signal']} days since last ETHUSD signal (FundingPips inactivity limit = 30d!)")
     if report.get("stale_bar_warning"):
         print(f"STALE BAR WARNING: {', '.join(report['stale_bars'])} — verify broker feed before acting!")
     for r in report["legs"]:
+        tf = r.get("tf", "D1")
         print(
-            f"  {r['symbol']:6s} [{r['account_rule']:19s}] {r['strategy']:18s} | "
+            f"  {r['symbol']:6s} {tf:2s} [{r['account_rule']:19s}] {r['strategy']:18s} | "
             f"bar={r['last_bar_date']} ({r['data_source']}) close={r['last_close']:.2f} | "
             f"{r['action']:20s} | {r['indicator']} | "
             f"lot={r['proposed_lots']} risk=${r['est_risk_usd']:.2f} margin=${r['est_margin_usd']:.2f} | "
