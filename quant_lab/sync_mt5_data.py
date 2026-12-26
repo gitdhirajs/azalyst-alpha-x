@@ -46,7 +46,14 @@ def sync(symbols: list[str], tfs: list[str]) -> None:
             tick = mt5.symbol_info_tick(sym)
             px = tick.ask if (tick and tick.ask > 0) else 0.0
             margin_min = mt5.order_calc_margin(mt5.ORDER_TYPE_BUY, sym, info.volume_min, px) if px > 0 else None
-            pt_usd = (info.trade_tick_value_loss / info.trade_tick_size) if info.trade_tick_size > 0 else info.trade_contract_size
+            # Exact USD value per 1.0 price-unit move per 1.0 lot:
+            # Some brokers (e.g., FundingPips XAUUSD) report wrong trade_tick_value_loss (0.01 vs 1.00).
+            if getattr(info, "currency_profit", "") == "USD" and info.trade_contract_size > 0:
+                pt_usd = float(info.trade_contract_size)
+            elif info.trade_tick_size > 0 and info.trade_tick_value_loss > 0:
+                pt_usd = float(info.trade_tick_value_loss / info.trade_tick_size)
+            else:
+                pt_usd = float(info.trade_contract_size)
             specs[sym] = {
                 "digits": info.digits, "point": info.point, "tick_size": info.trade_tick_size,
                 "contract_size": info.trade_contract_size, "point_usd": round(pt_usd, 6),

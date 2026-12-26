@@ -63,6 +63,7 @@ class LegConfig:
     risk_pct: float
     yahoo_ticker: Optional[str] = None
     asset_class: str = "crypto"
+    tf: str = "D1"
 
 
 def gen_connors_rsi2(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Dict,
@@ -84,9 +85,27 @@ def gen_connors_rsi2(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: D
     return rqe.RawSignals(side, np.full(len(df), np.nan), stop, 0.0, exit_s, max_bars=max_bars)
 
 
+def gen_turtle(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Dict,
+               n_in: int = 55, n_out: int = 20, stop_atr: float = 2.5) -> rqe.RawSignals:
+    """Strictly causal Donchian Turtle (55/20): signal on close t-1, fill Open t."""
+    c = df["Close"]
+    a14 = rqe.atr(df, 14).shift(1).to_numpy(float)
+    hi_in = c.rolling(n_in, min_periods=n_in).max().shift(1)
+    lo_in = c.rolling(n_in, min_periods=n_in).min().shift(1)
+    hi_out = c.rolling(n_out, min_periods=n_out).max().shift(1)
+    lo_out = c.rolling(n_out, min_periods=n_out).min().shift(1)
+    side_t = np.where(c > hi_in, 1.0, np.where(c < lo_in, -1.0, 0.0))
+    exit_t = np.where(c < lo_out, -1.0, np.where(c > hi_out, 1.0, 0.0))
+    side = np.r_[0.0, side_t[:-1]]
+    exit_s = np.r_[0.0, exit_t[:-1]]
+    stop = np.where(side != 0.0, df["Open"].to_numpy(float) - side * stop_atr * a14, np.nan)
+    return rqe.RawSignals(side, np.full(len(df), np.nan), stop, 0.0, exit_s, max_bars=0)
+
+
 EXTRA_STRATS = {
     "CONNORS_RSI2_LONG": (gen_connors_rsi2, dict(rsi_lo=10.0, rsi_hi=101.0, stop_atr=2.5, max_bars=10)),
     "CONNORS_RSI2_LS":   (gen_connors_rsi2, dict(rsi_lo=10.0, rsi_hi=90.0,  stop_atr=2.5, max_bars=10)),
+    "TURTLE_55_20":      (gen_turtle,       dict(n_in=55, n_out=20, stop_atr=2.5)),
 }
 
 
@@ -103,6 +122,20 @@ PORTFOLIO_PRESETS: Dict[str, Tuple[rqe.AccountRules, float, List[LegConfig]]] = 
         [
             LegConfig("ETHUSD", "CARVER_BREAKOUT_40", 0.75, "ETH-USD", "crypto"),
             LegConfig("ETHUSD", "RASCHKE_THE_ANTI",   0.75, "ETH-USD", "crypto"),
+        ],
+    ),
+    "prop5k_turtle": (
+        rqe.AccountRules(
+            size=5000.0, daily_pct=5.0, total_pct=10.0, target_pct=8.0,
+            risk_pct=0.35, reduced_pct=0.35, use_reduced_risk=False,
+            reserve_pct=0.25, margin_fraction=0.20, use_carver_cap=False,
+            use_daily_room_cap=True, sizing_mode="risk_capped_scale",
+            inactivity_days=30, min_trading_days=3,
+        ),
+        1.2,  # keeps combined D1 + H4 Turtle MTM MaxDD tight on $5k FundingPips
+        [
+            LegConfig("ETHUSD", "TURTLE_55_20", 0.35, "ETH-USD", "crypto", tf="D1"),
+            LegConfig("ETHUSD", "TURTLE_55_20", 0.30, "ETH-USD", "crypto", tf="H4"),
         ],
     ),
     "multi_asset": (
@@ -206,7 +239,7 @@ def simulate_shared_portfolio(
         fb = np.maximum(spec.tick_size, (rqe.DEFAULT_CRYPTO_SPREAD_BPS / 10_000.0) * prev_c) if spec.asset_class == "crypto" else rqe.spread_floor_price(spec)
         sp = np.where(np.isfinite(raw_sp) & (raw_sp > 0), np.maximum(raw_sp, spec.tick_size), fb) * scenario.spread_mult
         ts_map = {ts: i for i, ts in enumerate(df.index)}
-        prep.append((f"{cfg.symbol}:{cfg.strategy}", cfg, spec, sig, bo, bh, bl, bc, sp, ts_map))
+        prep.append((f"{cfg.symbol}:{cfg.tf}:{cfg.strategy}", cfg, spec, sig, bo, bh, bl, bc, sp, ts_map))
 
     balance = rules.size
     peak_eq = rules.size
@@ -390,19 +423,22 @@ def simulate_shared_portfolio(
 
 
 def _load_leg_data(cfg: LegConfig) -> Tuple[pd.DataFrame, rqe.InstrumentSpec]:
+    mt5_lake = ROOT / "output" / "mt5_lake"
     candidates = [
-        (MT5_CACHE / f"{cfg.symbol}_D1.parquet", True),
-        (YAHOO_CACHE / f"{cfg.symbol[:3]}_USD_20y.parquet", False),
+        (mt5_lake / f"{cfg.symbol}_{cfg.tf}.parquet", True),
     ]
-    if cfg.yahoo_ticker:
-        safe = cfg.yahoo_ticker.replace("-", "_").replace("=", "_").replace("^", "IDX_")
-        candidates.insert(1, (YAHOO_CACHE / f"{safe}_20y.parquet", False))
+    if cfg.tf == "D1":
+        candidates.append((MT5_CACHE / f"{cfg.symbol}_D1.parquet", True))
+        if cfg.yahoo_ticker:
+            safe = cfg.yahoo_ticker.replace("-", "_").replace("=", "_").replace("^", "IDX_")
+            candidates.append((YAHOO_CACHE / f"{safe}_20y.parquet", False))
+        candidates.append((YAHOO_CACHE / f"{cfg.symbol[:3]}_USD_20y.parquet", False))
     for path, is_mt5 in candidates:
         if path.exists():
-            df = rqe.normalize_ohlcv(pd.read_parquet(path), "D1")
+            df = rqe.normalize_ohlcv(pd.read_parquet(path), cfg.tf)
             if cfg.asset_class == "crypto":
                 if is_mt5 and "Spread" in df.columns:
-                    df["Spread"] = np.where(df["Spread"] > 0, df["Spread"], np.maximum(1.0, (df["Close"] * 0.0007) / 0.01))
+                    df["Spread"] = np.where(df["Spread"] > 0, df["Spread"], np.maximum(1.0, (df["Close"] * 0.0015) / 0.01))
                 tick = 0.0001 if cfg.symbol in ("DOGEUSD", "ADAUSD", "XRPUSD") else 0.01
                 spec = rqe.InstrumentSpec(
                     cfg.symbol, "crypto", tick, tick, 1.0, 0.01, 0.01, 500.0, 1.0, point_usd=1.0,
@@ -415,7 +451,7 @@ def _load_leg_data(cfg: LegConfig) -> Tuple[pd.DataFrame, rqe.InstrumentSpec]:
                     **{**base_sp.__dict__, "swap_mode": "interest_pct", "swap_long": -5.0, "swap_short": -5.0, "leverage": 20.0}
                 )
             return df, spec
-    raise FileNotFoundError(f"No cached D1 parquet found for {cfg.symbol}")
+    raise FileNotFoundError(f"No cached {cfg.tf} parquet found for {cfg.symbol}")
 
 
 def cmd_backtest(mode: str, start: str, spread_mult: float, enforce_stop: bool) -> Path:
@@ -426,7 +462,7 @@ def cmd_backtest(mode: str, start: str, spread_mult: float, enforce_stop: bool) 
     for cfg in legs:
         df, spec = _load_leg_data(cfg)
         fn, kw = all_strats[cfg.strategy]
-        sig = fn(df, spec, "D1", {"D1": df}, **kw)
+        sig = fn(df, spec, cfg.tf, {cfg.tf: df}, **kw)
         inputs.append((cfg, df, spec, sig))
 
     sc = rqe.CostScenario(f"{mode}_{spread_mult:.0f}x", spread_mult, spread_mult, spread_mult, 1.0, False)
@@ -434,7 +470,7 @@ def cmd_backtest(mode: str, start: str, spread_mult: float, enforce_stop: bool) 
         inputs, rules, sc, max_open_risk_pct=max_open_risk,
         start_ts=pd.Timestamp(start, tz="UTC"),
         enforce_account_stop=enforce_stop,
-        enforce_prop_crypto_gate=(mode == "prop5k"),
+        enforce_prop_crypto_gate=(mode in ("prop5k", "prop5k_turtle")),
     )
 
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S")

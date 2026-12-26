@@ -53,3 +53,17 @@ def test_shared_portfolio_enforces_open_risk_cap_and_dd_stop():
     df_c.iloc[4, df_c.columns.get_loc("Open")] = 500.0
     res_dd = qs.simulate_shared_portfolio([(cfg_c, df_c, spec_c, sig_c)], rules, rqe.COST_SCENARIOS["base"], enforce_account_stop=True, enforce_prop_crypto_gate=True)
     assert res_dd["outcome"] in ("daily_dd", "total_dd")
+
+
+def test_turtle_55_20_is_causal_and_preset_valid():
+    cfg, df, spec, _ = _make_leg("ETHUSD", [1000.0 + i * 2.0 for i in range(90)], 2, 20.0)
+    sig_full = qs.gen_turtle(df, spec, "D1", {"D1": df})
+    # Mutating future bars must NOT change earlier signals (zero lookahead!)
+    df_mut = df.copy()
+    df_mut.iloc[75:, df_mut.columns.get_loc("Close")] = 5000.0
+    sig_mut = qs.gen_turtle(df_mut, spec, "D1", {"D1": df_mut})
+    assert np.allclose(sig_full.side[:75], sig_mut.side[:75], equal_nan=True)
+    assert np.allclose(sig_full.exit_signal[:75], sig_mut.exit_signal[:75], equal_nan=True)
+    assert "prop5k_turtle" in qs.PORTFOLIO_PRESETS
+    tfs = {l.tf for l in qs.PORTFOLIO_PRESETS["prop5k_turtle"][2]}
+    assert tfs == {"D1", "H4"}
