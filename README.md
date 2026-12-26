@@ -215,23 +215,23 @@ Each run replaces `output/last.json`. Card files use `output/<symbol>_M15_card.p
 
 Only **6 of 1,560** short-history MT5 cells passed all four gates (`NDX100 H1` `HV_SQZ`/`IDNR4`, `GBPUSD D1 GRIMES_FT`, `GBPCAD D1 GRIMES_FT`). Follow-up **10–20-year stress testing** then killed `GBPUSD D1 GRIMES_FT` (`−222.6R`, `2/20` green) and `GBPCAD D1` (`2×` spread + swap), leaving `NDX100 H1 HV_SQZ_4 [07-20 UTC]` as an unvalidated short-history lead only.
 
-## 10–20-year validation, visual replay & Wave 2 book rules
+## 10–20-year validation & Wave 2 book rules
 
-### Developer-friendly GitHub Dark replay & gallery
+### Validation plots
 
-Run the live desktop viewer (with mouse-rotatable 3D `viridis` surface) via `Run Live Quant Lab.cmd` or:
+Run the offline matplotlib viewer (`Run Live Quant Lab.cmd`) or:
 
 ```powershell
 python -u live_plot_runner.py --swap -15 --grid 11 --record
 ```
 
-![Azalyst Alpha X Live Validation Replay](docs/media/validation_replay.gif)
+![Validation Replay](docs/media/validation_replay.gif)
 
-| 4-Panel Dashboard | Monte Carlo Simulated Paths | 3D Parameter Plateau (`121/121`) |
+| Dashboard | Monte Carlo Paths | 3D Parameter Surface (`121/121`) |
 | :---: | :---: | :---: |
 | ![Dashboard](docs/media/01_live_quant_dashboard.png) | ![MC Paths](docs/media/02_mc_paths_ethusd.png) | ![3D Surface](docs/media/03_surface_3d_ethusd.png) |
 
-*(Full 1280×720 HD replay: [validation_replay.mp4](docs/media/validation_replay.mp4).)*
+*(Video export: [validation_replay.mp4](docs/media/validation_replay.mp4).)*
 
 ### Wave 1: Long vs Short + drift check (`PARDO_SURGE D1`, `30 bps` 2× spread, `−15%/yr` swap)
 
@@ -319,7 +319,7 @@ See [quant_lab/WORKFLOW.md](quant_lab/WORKFLOW.md) for the daily and weekly play
 | [guards.py](guards.py) · [card_renderer.py](card_renderer.py) | News, snapshot checks, risk estimates and PNG generation |
 | [retail_quant_engine.py](retail_quant_engine.py) · [wave2_book_rules.py](wave2_book_rules.py) | Causal retail research engine (`close_confirmed` default), Wave 2 Carver & Raschke rules, and frozen [forward_watch_shortlist.json](forward_watch_shortlist.json) (**v4**) |
 | [quant_system.py](quant_system.py) · [quant_lab/](quant_lab/) | Unified CLI (`status`, `sync`, `backtest`, `check`, `report`), shared-account bar-by-bar portfolio simulator, MT5 Parquet lake sync, daily D1 paper-watch check, and [01_explore.ipynb](quant_lab/01_explore.ipynb) |
-| [live_plot_runner.py](live_plot_runner.py) · `*.cmd` | GitHub Dark visual replay plus Windows launchers ([Start JupyterLab.cmd](Start%20JupyterLab.cmd), [Run Quant System.cmd](Run%20Quant%20System.cmd), [Run Daily Quant Check.cmd](Run%20Daily%20Quant%20Check.cmd), [Run Live Quant Lab.cmd](Run%20Live%20Quant%20Lab.cmd)) |
+| [live_plot_runner.py](live_plot_runner.py) · `*.cmd` | Offline validation plot runner plus Windows launchers ([Start JupyterLab.cmd](Start%20JupyterLab.cmd), [Run Quant System.cmd](Run%20Quant%20System.cmd), [Run Daily Quant Check.cmd](Run%20Daily%20Quant%20Check.cmd), [Run Live Quant Lab.cmd](Run%20Live%20Quant%20Lab.cmd)) |
 | [rules_loader.py](rules_loader.py) · [audit/](audit/) | Runtime scope checks, source metadata, audit scripts and ledgers |
 | [tests/](tests/) | Synthetic replay, causality, cost/sizing, delivery behavior, quant lab, shared-account simulator, and library integrity (79 tests) |
 
