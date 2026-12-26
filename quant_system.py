@@ -62,22 +62,64 @@ class LegConfig:
     strategy: str
     risk_pct: float
     yahoo_ticker: Optional[str] = None
+    asset_class: str = "crypto"
+
+
+def gen_connors_rsi2(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Dict,
+                     rsi_lo: float = 10.0, rsi_hi: float = 90.0, stop_atr: float = 2.5,
+                     max_bars: int = 10) -> rqe.RawSignals:
+    """CONNORS.json adapted WITH hard protective stop (strictly causal, close-confirmed)."""
+    c = df["Close"]
+    rsi2 = w2.wilder_rsi(c, 2)
+    sma200 = c.rolling(200, min_periods=200).mean()
+    sma5 = c.rolling(5, min_periods=5).mean()
+    a14 = rqe.atr(df, 14).shift(1).to_numpy(float)
+    long_t = ((c > sma200) & (rsi2 < rsi_lo)).to_numpy(bool)
+    short_t = ((c < sma200) & (rsi2 > rsi_hi)).to_numpy(bool)
+    side_t = long_t.astype(float) - short_t.astype(float)
+    exit_t = np.where((c > sma5).to_numpy(bool), -1.0, np.where((c < sma5).to_numpy(bool), 1.0, 0.0))
+    side = np.r_[0.0, side_t[:-1]]
+    exit_s = np.r_[0.0, exit_t[:-1]]
+    stop = np.where(side != 0.0, df["Open"].to_numpy(float) - side * stop_atr * a14, np.nan)
+    return rqe.RawSignals(side, np.full(len(df), np.nan), stop, 0.0, exit_s, max_bars=max_bars)
+
+
+EXTRA_STRATS = {
+    "CONNORS_RSI2_LONG": (gen_connors_rsi2, dict(rsi_lo=10.0, rsi_hi=101.0, stop_atr=2.5, max_bars=10)),
+    "CONNORS_RSI2_LS":   (gen_connors_rsi2, dict(rsi_lo=10.0, rsi_hi=90.0,  stop_atr=2.5, max_bars=10)),
+}
 
 
 PORTFOLIO_PRESETS: Dict[str, Tuple[rqe.AccountRules, float, List[LegConfig]]] = {
     "prop5k": (
         rqe.AccountRules(
             size=5000.0, daily_pct=5.0, total_pct=10.0, target_pct=8.0,
-            risk_pct=1.0, reduced_pct=1.0, use_reduced_risk=False,
+            risk_pct=0.75, reduced_pct=0.75, use_reduced_risk=False,
             reserve_pct=0.25, margin_fraction=0.20, use_carver_cap=False,
             use_daily_room_cap=True, sizing_mode="risk_capped_scale",
             inactivity_days=30, min_trading_days=3,
         ),
-        2.5,  # max combined open risk % across concurrent legs
+        1.6,  # max combined open risk % -> keeps true mark-to-market MaxDD safely under 5-6%
         [
-            LegConfig("ETHUSD", "CARVER_BREAKOUT_40", 1.00, "ETH-USD"),
-            LegConfig("ETHUSD", "RASCHKE_THE_ANTI",   1.00, "ETH-USD"),
-            LegConfig("ETHUSD", "CARVER_BREAKOUT_20", 0.50, "ETH-USD"),
+            LegConfig("ETHUSD", "CARVER_BREAKOUT_40", 0.75, "ETH-USD", "crypto"),
+            LegConfig("ETHUSD", "RASCHKE_THE_ANTI",   0.75, "ETH-USD", "crypto"),
+        ],
+    ),
+    "multi_asset": (
+        rqe.AccountRules(
+            size=25_000.0, daily_pct=5.0, total_pct=10.0, target_pct=9999.0,
+            risk_pct=0.50, reduced_pct=0.50, use_reduced_risk=False,
+            reserve_pct=0.25, margin_fraction=0.60, use_carver_cap=False,
+            use_daily_room_cap=False, sizing_mode="risk_capped_scale",
+            inactivity_days=3650, min_trading_days=1,
+        ),
+        3.0,
+        [
+            LegConfig("ETHUSD",  "CARVER_BREAKOUT_40", 0.50, "ETH-USD", "crypto"),
+            LegConfig("ETHUSD",  "RASCHKE_THE_ANTI",   0.50, "ETH-USD", "crypto"),
+            LegConfig("DJI30",   "CONNORS_RSI2_LONG",  0.50, "^DJI",    "equity_indices"),
+            LegConfig("SPX500",  "CONNORS_RSI2_LS",    0.50, "^GSPC",   "equity_indices"),
+            LegConfig("RUT2000", "CONNORS_RSI2_LS",    0.50, "^RUT",    "equity_indices"),
         ],
     ),
     "crypto_basket": (
@@ -90,12 +132,12 @@ PORTFOLIO_PRESETS: Dict[str, Tuple[rqe.AccountRules, float, List[LegConfig]]] = 
         ),
         3.5,
         [
-            LegConfig("BTCUSD",  "CARVER_BREAKOUT_40", 0.50, "BTC-USD"),
-            LegConfig("ETHUSD",  "CARVER_BREAKOUT_40", 0.50, "ETH-USD"),
-            LegConfig("BNBUSD",  "CARVER_BREAKOUT_40", 0.50, "BNB-USD"),
-            LegConfig("ADAUSD",  "CARVER_BREAKOUT_40", 0.50, "ADA-USD"),
-            LegConfig("DOGEUSD", "CARVER_BREAKOUT_20", 0.50, "DOGE-USD"),
-            LegConfig("AVAXUSD", "CARVER_BREAKOUT_20", 0.50, "AVAX-USD"),
+            LegConfig("BTCUSD",  "CARVER_BREAKOUT_40", 0.50, "BTC-USD", "crypto"),
+            LegConfig("ETHUSD",  "CARVER_BREAKOUT_40", 0.50, "ETH-USD", "crypto"),
+            LegConfig("BNBUSD",  "CARVER_BREAKOUT_40", 0.50, "BNB-USD", "crypto"),
+            LegConfig("ADAUSD",  "CARVER_BREAKOUT_40", 0.50, "ADA-USD", "crypto"),
+            LegConfig("DOGEUSD", "CARVER_BREAKOUT_20", 0.50, "DOGE-USD", "crypto"),
+            LegConfig("AVAXUSD", "CARVER_BREAKOUT_20", 0.50, "AVAX-USD", "crypto"),
         ],
     ),
 }
@@ -358,14 +400,20 @@ def _load_leg_data(cfg: LegConfig) -> Tuple[pd.DataFrame, rqe.InstrumentSpec]:
     for path, is_mt5 in candidates:
         if path.exists():
             df = rqe.normalize_ohlcv(pd.read_parquet(path), "D1")
-            if is_mt5 and "Spread" in df.columns:
-                df["Spread"] = np.where(df["Spread"] > 0, df["Spread"], np.maximum(1.0, (df["Close"] * 0.0007) / 0.01))
-            tick = 0.0001 if cfg.symbol in ("DOGEUSD", "ADAUSD", "XRPUSD") else 0.01
-            spec = rqe.InstrumentSpec(
-                cfg.symbol, "crypto", tick, tick, 1.0, 0.01, 0.01, 500.0, 1.0, point_usd=1.0,
-                base_ccy=cfg.symbol[:3], quote_ccy="USD", crypto_fee_bps_rt=4.0,
-                swap_long=-18.0, swap_short=0.0, swap_mode="interest_pct", triple_swap_weekday=None,
-            )
+            if cfg.asset_class == "crypto":
+                if is_mt5 and "Spread" in df.columns:
+                    df["Spread"] = np.where(df["Spread"] > 0, df["Spread"], np.maximum(1.0, (df["Close"] * 0.0007) / 0.01))
+                tick = 0.0001 if cfg.symbol in ("DOGEUSD", "ADAUSD", "XRPUSD") else 0.01
+                spec = rqe.InstrumentSpec(
+                    cfg.symbol, "crypto", tick, tick, 1.0, 0.01, 0.01, 500.0, 1.0, point_usd=1.0,
+                    base_ccy=cfg.symbol[:3], quote_ccy="USD", crypto_fee_bps_rt=4.0,
+                    swap_long=-18.0, swap_short=0.0, swap_mode="interest_pct", triple_swap_weekday=None,
+                )
+            else:
+                base_sp = rqe.default_instrument_spec(cfg.symbol, cfg.asset_class)
+                spec = rqe.InstrumentSpec(
+                    **{**base_sp.__dict__, "swap_mode": "interest_pct", "swap_long": -5.0, "swap_short": -5.0, "leverage": 20.0}
+                )
             return df, spec
     raise FileNotFoundError(f"No cached D1 parquet found for {cfg.symbol}")
 
@@ -373,10 +421,11 @@ def _load_leg_data(cfg: LegConfig) -> Tuple[pd.DataFrame, rqe.InstrumentSpec]:
 def cmd_backtest(mode: str, start: str, spread_mult: float, enforce_stop: bool) -> Path:
     rules, max_open_risk, legs = PORTFOLIO_PRESETS[mode]
     w2_map = {n: (fn, kw) for n, fn, kw in w2.WAVE2_STRATS}
+    all_strats = {**w2_map, **EXTRA_STRATS}
     inputs = []
     for cfg in legs:
         df, spec = _load_leg_data(cfg)
-        fn, kw = w2_map[cfg.strategy]
+        fn, kw = all_strats[cfg.strategy]
         sig = fn(df, spec, "D1", {"D1": df}, **kw)
         inputs.append((cfg, df, spec, sig))
 

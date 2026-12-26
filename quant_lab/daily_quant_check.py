@@ -227,9 +227,18 @@ def run_daily_check(offline: bool = False, write_log: bool = True) -> Dict[str, 
         rep["data_source"] = src
         leg_reports.append(rep)
 
-    # Check combined inactivity gap across primary ALLOWED ETHUSD legs
+    # Check combined inactivity gap & stale-bar age across primary ALLOWED ETHUSD legs
     eth_primary_days = min(r["days_since_signal"] for r in leg_reports if r["symbol"] == "ETHUSD")
     inactivity_warning = eth_primary_days >= INACTIVITY_WARN_DAYS
+    today_utc = datetime.now(timezone.utc).date()
+    stale_bars = []
+    for r in leg_reports:
+        bar_dt = datetime.strptime(r["last_bar_date"], "%Y-%m-%d").date()
+        age_days = (today_utc - bar_dt).days
+        r["bar_age_days"] = age_days
+        r["stale_bar"] = age_days > 2
+        if r["stale_bar"]:
+            stale_bars.append(f"{r['symbol']}({r['last_bar_date']}, {age_days}d old)")
 
     report = {
         "checked_utc": now_utc,
@@ -237,6 +246,8 @@ def run_daily_check(offline: bool = False, write_log: bool = True) -> Dict[str, 
         "mode": "PAPER_WATCH_ONLY_NO_ORDERS",
         "eth_days_since_any_signal": eth_primary_days,
         "inactivity_warning": inactivity_warning,
+        "stale_bar_warning": bool(stale_bars),
+        "stale_bars": stale_bars,
         "broker_meta": meta_by_sym,
         "legs": leg_reports,
     }
@@ -258,6 +269,8 @@ def print_briefing(report: Dict[str, Any]) -> None:
     print(f"Mode: {report['mode']} | Account: ${report['account_size_usd']:,.0f}")
     if report["inactivity_warning"]:
         print(f"WARNING: {report['eth_days_since_any_signal']} days since last ETHUSD signal (FundingPips inactivity limit = 30d!)")
+    if report.get("stale_bar_warning"):
+        print(f"STALE BAR WARNING: {', '.join(report['stale_bars'])} — verify broker feed before acting!")
     for r in report["legs"]:
         print(
             f"  {r['symbol']:6s} [{r['account_rule']:19s}] {r['strategy']:18s} | "
