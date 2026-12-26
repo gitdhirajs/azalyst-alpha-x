@@ -1,8 +1,8 @@
 # Azalyst Alpha X
 
-**A read-only market scanner for 15-minute failed breakouts.** Alpha X monitors 41 instruments, checks the higher timeframes and can send an annotated chart to Discord when a setup survives the filters. Every watch is for manual review. The scanner has no order placement or management functions.
+**A pure-Python quantitative research and paper-watch system run in JupyterLab.** Alpha X validates retail trading rules across `M15`, `H1`, `H4`, and `D1` with zero-lookahead fills, `2×` cost stress, MT5 Parquet caching, bar-by-bar shared-account prop-firm simulations, and dark Plotly WebGL notebooks ([01_explore.ipynb](quant_lab/01_explore.ipynb)). It also includes the legacy read-only M15 Discord scanner for 41 instruments. Everything is for research and manual review — no Pine Script, no order placement, and no auto-trading.
 
-[Quick start](#quick-start) · [JupyterLab & quant system](#jupyterlab--unified-quant-system) · [Signal walkthrough](#how-a-watch-works) · [Retail quant engine](#retail-quant-engine-and-causal-sweep) · [Rule selection](#why-these-rules) · [Source library](#source-library) · [Deployment](#oracle-linux-and-discord) · [QA report](qa_report.md)
+[JupyterLab & quant system](#jupyterlab--unified-quant-system) · [Quick start](#quick-start) · [Retail quant engine](#retail-quant-engine-and-causal-sweep) · [Signal walkthrough](#how-a-watch-works) · [Source library](#source-library) · [QA report](qa_report.md)
 
 | Discord coverage | Discord runtime | Research library |
 | --- | --- | --- |
