@@ -102,10 +102,86 @@ def gen_turtle(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Dict,
     return rqe.RawSignals(side, np.full(len(df), np.nan), stop, 0.0, exit_s, max_bars=0)
 
 
+def gen_turtle_s1_filt(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Dict,
+                       stop_atr: float = 2.0) -> rqe.RawSignals:
+    """Strictly causal Turtle System 1 (20/10 breakout with winner-skip + 55-bar failsafe)."""
+    c = df["Close"].to_numpy(float)
+    o, h, l = df["Open"].to_numpy(float), df["High"].to_numpy(float), df["Low"].to_numpy(float)
+    a = rqe.atr(df, 14).shift(1).to_numpy(float)
+    cs = df["Close"]
+    hi20 = cs.rolling(20, min_periods=20).max().shift(1).to_numpy(float)
+    lo20 = cs.rolling(20, min_periods=20).min().shift(1).to_numpy(float)
+    hi10 = cs.rolling(10, min_periods=10).max().shift(1).to_numpy(float)
+    lo10 = cs.rolling(10, min_periods=10).min().shift(1).to_numpy(float)
+    hi55 = cs.rolling(55, min_periods=55).max().shift(1).to_numpy(float)
+    lo55 = cs.rolling(55, min_periods=55).min().shift(1).to_numpy(float)
+
+    n = len(df)
+    side = np.zeros(n, dtype=float)
+    exit_s = np.zeros(n, dtype=float)
+    stop = np.full(n, np.nan)
+    gpos = 0
+    gep = gsl = 0.0
+    last_win = False
+    for t in range(60, n):
+        if c[t - 1] < lo10[t - 1]:
+            exit_s[t] = -1.0
+        elif c[t - 1] > hi10[t - 1]:
+            exit_s[t] = 1.0
+        if gpos != 0:
+            ex = False
+            xp = 0.0
+            if gpos == 1 and l[t] <= gsl:
+                xp = min(o[t], gsl); ex = True
+            elif gpos == -1 and h[t] >= gsl:
+                xp = max(o[t], gsl); ex = True
+            elif exit_s[t] * gpos < 0:
+                xp = o[t]; ex = True
+            if ex:
+                last_win = (gpos * (xp - gep) > 0.0)
+                gpos = 0
+        if gpos == 0 and np.isfinite(a[t]) and a[t] > 0.0:
+            s20 = 1 if c[t - 1] > hi20[t - 1] else (-1 if c[t - 1] < lo20[t - 1] else 0)
+            s55 = 1 if c[t - 1] > hi55[t - 1] else (-1 if c[t - 1] < lo55[t - 1] else 0)
+            if s20 != 0:
+                gpos = s20
+                gep = o[t]
+                gsl = gep - gpos * stop_atr * a[t]
+                if (not last_win) or (s55 == s20):
+                    side[t] = float(s20)
+                    stop[t] = gsl
+    return rqe.RawSignals(side, np.full(n, np.nan), stop, 0.0, exit_s, max_bars=0)
+
+
+def gen_qullamaggie(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Dict,
+                    stop_atr: float = 1.8) -> rqe.RawSignals:
+    """Strictly causal Qullamaggie flag contraction breakout (4x ATR impulse + tight 10-bar flag, SMA10 trail)."""
+    c = df["Close"]
+    a20 = rqe.atr(df, 20)
+    a14 = rqe.atr(df, 14).shift(1).to_numpy(float)
+    imp_l = (c.shift(10) - c.shift(70)) > 4.0 * a20.shift(10)
+    imp_s = (c.shift(70) - c.shift(10)) > 4.0 * a20.shift(10)
+    r10 = df["High"].rolling(10).max() - df["Low"].rolling(10).min()
+    r20p = (df["High"].rolling(20).max() - df["Low"].rolling(20).min()).shift(10)
+    tight = r10 < 0.75 * r20p
+    side_t = np.where(
+        imp_l & tight & (c > df["High"].rolling(10).max().shift(1)), 1.0,
+        np.where(imp_s & tight & (c < df["Low"].rolling(10).min().shift(1)), -1.0, 0.0),
+    )
+    sma10 = c.rolling(10).mean()
+    exit_t = np.where(c < sma10, -1.0, np.where(c > sma10, 1.0, 0.0))
+    side = np.r_[0.0, side_t[:-1]]
+    exit_s = np.r_[0.0, exit_t[:-1]]
+    stop = np.where(side != 0.0, df["Open"].to_numpy(float) - side * stop_atr * a14, np.nan)
+    return rqe.RawSignals(side, np.full(len(df), np.nan), stop, 0.0, exit_s, max_bars=0)
+
+
 EXTRA_STRATS = {
-    "CONNORS_RSI2_LONG": (gen_connors_rsi2, dict(rsi_lo=10.0, rsi_hi=101.0, stop_atr=2.5, max_bars=10)),
-    "CONNORS_RSI2_LS":   (gen_connors_rsi2, dict(rsi_lo=10.0, rsi_hi=90.0,  stop_atr=2.5, max_bars=10)),
-    "TURTLE_55_20":      (gen_turtle,       dict(n_in=55, n_out=20, stop_atr=2.5)),
+    "CONNORS_RSI2_LONG": (gen_connors_rsi2,   dict(rsi_lo=10.0, rsi_hi=101.0, stop_atr=2.5, max_bars=10)),
+    "CONNORS_RSI2_LS":   (gen_connors_rsi2,   dict(rsi_lo=10.0, rsi_hi=90.0,  stop_atr=2.5, max_bars=10)),
+    "TURTLE_55_20":      (gen_turtle,         dict(n_in=55, n_out=20, stop_atr=2.5)),
+    "TURTLE_S1_FILT":    (gen_turtle_s1_filt, dict(stop_atr=2.0)),
+    "QULLAMAGGIE":       (gen_qullamaggie,    dict(stop_atr=1.8)),
 }
 
 
@@ -136,6 +212,22 @@ PORTFOLIO_PRESETS: Dict[str, Tuple[rqe.AccountRules, float, List[LegConfig]]] = 
         [
             LegConfig("ETHUSD", "TURTLE_55_20", 0.35, "ETH-USD", "crypto", tf="D1"),
             LegConfig("ETHUSD", "TURTLE_55_20", 0.30, "ETH-USD", "crypto", tf="H4"),
+        ],
+    ),
+    "prop5k_3champ": (
+        rqe.AccountRules(
+            size=5000.0, daily_pct=5.0, total_pct=10.0, target_pct=8.0,
+            risk_pct=0.25, reduced_pct=0.25, use_reduced_risk=False,
+            reserve_pct=0.25, margin_fraction=0.20, use_carver_cap=False,
+            use_daily_room_cap=True, sizing_mode="risk_capped_scale",
+            inactivity_days=30, min_trading_days=3,
+        ),
+        1.2,  # 0.25% x 4 correlated ETHUSD legs -> MTM MaxDD 7.52% over full 2022-2026
+        [
+            LegConfig("ETHUSD", "TURTLE_55_20",   0.25, "ETH-USD", "crypto", tf="D1"),
+            LegConfig("ETHUSD", "TURTLE_55_20",   0.25, "ETH-USD", "crypto", tf="H4"),
+            LegConfig("ETHUSD", "TURTLE_S1_FILT", 0.25, "ETH-USD", "crypto", tf="D1"),
+            LegConfig("ETHUSD", "QULLAMAGGIE",    0.25, "ETH-USD", "crypto", tf="D1"),
         ],
     ),
     "multi_asset": (
@@ -454,8 +546,10 @@ def _load_leg_data(cfg: LegConfig) -> Tuple[pd.DataFrame, rqe.InstrumentSpec]:
     raise FileNotFoundError(f"No cached {cfg.tf} parquet found for {cfg.symbol}")
 
 
-def cmd_backtest(mode: str, start: str, spread_mult: float, enforce_stop: bool) -> Path:
+def cmd_backtest(mode: str, start: str, spread_mult: float, enforce_stop: bool, uncapped: bool = False) -> Path:
     rules, max_open_risk, legs = PORTFOLIO_PRESETS[mode]
+    if uncapped:
+        rules = rqe.AccountRules(**{**rules.__dict__, "target_pct": 9999.0})
     w2_map = {n: (fn, kw) for n, fn, kw in w2.WAVE2_STRATS}
     all_strats = {**w2_map, **EXTRA_STRATS}
     inputs = []
@@ -470,7 +564,7 @@ def cmd_backtest(mode: str, start: str, spread_mult: float, enforce_stop: bool) 
         inputs, rules, sc, max_open_risk_pct=max_open_risk,
         start_ts=pd.Timestamp(start, tz="UTC"),
         enforce_account_stop=enforce_stop,
-        enforce_prop_crypto_gate=(mode in ("prop5k", "prop5k_turtle")),
+        enforce_prop_crypto_gate=(mode in ("prop5k", "prop5k_turtle", "prop5k_3champ")),
     )
 
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
@@ -576,6 +670,7 @@ def main() -> None:
     p_bt.add_argument("--start", default="2022-01-01")
     p_bt.add_argument("--spread-mult", type=float, default=2.0)
     p_bt.add_argument("--enforce-stop", action="store_true")
+    p_bt.add_argument("--uncapped", action="store_true", help="Disable +8% phase target auto-pause (full funded MTM)")
     p_chk = sub.add_parser("check", help="Run daily read-only D1 paper-watch check")
     p_chk.add_argument("--offline", action="store_true")
     sub.add_parser("report", help="Render smooth WebGL Plotly report from latest run")
@@ -587,7 +682,7 @@ def main() -> None:
         from quant_lab.sync_mt5_data import sync
         sync(["ETHUSD", "BTCUSD"], ["D1", "H4"])
     elif args.cmd == "backtest":
-        cmd_backtest(args.mode, args.start, args.spread_mult, args.enforce_stop)
+        cmd_backtest(args.mode, args.start, args.spread_mult, args.enforce_stop, uncapped=args.uncapped)
     elif args.cmd == "check":
         rep = run_daily_check(offline=args.offline, write_log=True)
         print_briefing(rep)

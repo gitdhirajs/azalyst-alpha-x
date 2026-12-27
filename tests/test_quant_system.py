@@ -67,3 +67,16 @@ def test_turtle_55_20_is_causal_and_preset_valid():
     assert "prop5k_turtle" in qs.PORTFOLIO_PRESETS
     tfs = {l.tf for l in qs.PORTFOLIO_PRESETS["prop5k_turtle"][2]}
     assert tfs == {"D1", "H4"}
+
+
+def test_3champ_rules_are_causal_and_preset_valid():
+    _, df, spec, _ = _make_leg("ETHUSD", [1000.0 + i * 3.0 + (i % 7) * 5.0 for i in range(110)], 2, 20.0)
+    df_mut = df.copy()
+    df_mut.iloc[95:, df_mut.columns.get_loc("Close")] = 9000.0
+    for fn in (qs.gen_turtle_s1_filt, qs.gen_qullamaggie):
+        s1 = fn(df, spec, "D1", {"D1": df})
+        s2 = fn(df_mut, spec, "D1", {"D1": df_mut})
+        assert np.allclose(s1.side[:95], s2.side[:95], equal_nan=True)
+        assert np.allclose(s1.exit_signal[:95], s2.exit_signal[:95], equal_nan=True)
+    assert "prop5k_3champ" in qs.PORTFOLIO_PRESETS
+    assert len(qs.PORTFOLIO_PRESETS["prop5k_3champ"][2]) == 4

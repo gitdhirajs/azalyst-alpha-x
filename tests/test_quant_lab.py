@@ -26,13 +26,13 @@ def test_daily_check_evaluate_leg_and_zero_lookahead():
         base_ccy="ETH", quote_ccy="USD", crypto_fee_bps_rt=4.0,
         swap_long=-18.0, swap_short=0.0, swap_mode="interest_pct", triple_swap_weekday=None,
     )
-    for strat in ("TURTLE_55_20", "CARVER_BREAKOUT_40", "CARVER_BREAKOUT_20", "RASCHKE_THE_ANTI"):
+    for strat in ("TURTLE_55_20", "TURTLE_S1_FILT", "QULLAMAGGIE", "CARVER_BREAKOUT_40", "CARVER_BREAKOUT_20", "RASCHKE_THE_ANTI"):
         r1 = evaluate_leg(df.iloc[:180], spec, strat, risk_pct=1.0, account_size=5000.0)
         # Append huge future spike: must NOT alter bar 180's close, indicator, or action
         assert r1["last_bar_date"] == str(df.index[179].date())
         assert r1["proposed_lots"] >= 0.0
         assert r1["est_risk_usd"] <= 50.5 or r1["proposed_lots"] == 0.0
-        assert "forecast=" in r1["indicator"] or "K=" in r1["indicator"] or "55[" in r1["indicator"]
+        assert any(tok in r1["indicator"] for tok in ("forecast=", "K=", "55[", "20[", "flag="))
         r_full = evaluate_leg(df, spec, strat, risk_pct=1.0, account_size=5000.0)
         assert r_full["last_bar_date"] == str(df.index[-1].date())
     # Also confirm H4 timeframe runs cleanly on TURTLE_55_20

@@ -48,8 +48,10 @@ MT5_LAKE = ROOT / "output" / "mt5_lake"
 YAHOO_CACHE = ROOT / "output" / "yahoo_cache"
 
 WATCH_LEGS = [
-    ("ETHUSD", "TURTLE_55_20",       "ALLOWED",             0.35, "D1"),
-    ("ETHUSD", "TURTLE_55_20",       "ALLOWED",             0.30, "H4"),
+    ("ETHUSD", "TURTLE_55_20",       "ALLOWED",             0.25, "D1"),
+    ("ETHUSD", "TURTLE_55_20",       "ALLOWED",             0.25, "H4"),
+    ("ETHUSD", "TURTLE_S1_FILT",     "ALLOWED",             0.25, "D1"),
+    ("ETHUSD", "QULLAMAGGIE",        "ALLOWED",             0.25, "D1"),
     ("ETHUSD", "CARVER_BREAKOUT_40", "ALLOWED",             0.75, "D1"),
     ("ETHUSD", "RASCHKE_THE_ANTI",   "ALLOWED",             0.75, "D1"),
     ("BTCUSD", "CARVER_BREAKOUT_40", "MONITOR_MARGIN_WALL", 1.00, "D1"),
@@ -141,11 +143,84 @@ def _gen_turtle_sig(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Di
     return rqe.RawSignals(side, np.full(len(df), np.nan), stop, 0.0, exit_s, max_bars=0)
 
 
+def _gen_turtle_s1_filt_sig(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Dict,
+                            stop_atr: float = 2.0) -> rqe.RawSignals:
+    c = df["Close"].to_numpy(float)
+    o, h, l = df["Open"].to_numpy(float), df["High"].to_numpy(float), df["Low"].to_numpy(float)
+    a = atr(df, 14).shift(1).to_numpy(float)
+    cs = df["Close"]
+    hi20 = cs.rolling(20, min_periods=20).max().shift(1).to_numpy(float)
+    lo20 = cs.rolling(20, min_periods=20).min().shift(1).to_numpy(float)
+    hi10 = cs.rolling(10, min_periods=10).max().shift(1).to_numpy(float)
+    lo10 = cs.rolling(10, min_periods=10).min().shift(1).to_numpy(float)
+    hi55 = cs.rolling(55, min_periods=55).max().shift(1).to_numpy(float)
+    lo55 = cs.rolling(55, min_periods=55).min().shift(1).to_numpy(float)
+    n = len(df)
+    side = np.zeros(n, dtype=float)
+    exit_s = np.zeros(n, dtype=float)
+    stop = np.full(n, np.nan)
+    gpos = 0
+    gep = gsl = 0.0
+    last_win = False
+    for t in range(60, n):
+        if c[t - 1] < lo10[t - 1]:
+            exit_s[t] = -1.0
+        elif c[t - 1] > hi10[t - 1]:
+            exit_s[t] = 1.0
+        if gpos != 0:
+            ex = False
+            xp = 0.0
+            if gpos == 1 and l[t] <= gsl:
+                xp = min(o[t], gsl); ex = True
+            elif gpos == -1 and h[t] >= gsl:
+                xp = max(o[t], gsl); ex = True
+            elif exit_s[t] * gpos < 0:
+                xp = o[t]; ex = True
+            if ex:
+                last_win = (gpos * (xp - gep) > 0.0)
+                gpos = 0
+        if gpos == 0 and np.isfinite(a[t]) and a[t] > 0.0:
+            s20 = 1 if c[t - 1] > hi20[t - 1] else (-1 if c[t - 1] < lo20[t - 1] else 0)
+            s55 = 1 if c[t - 1] > hi55[t - 1] else (-1 if c[t - 1] < lo55[t - 1] else 0)
+            if s20 != 0:
+                gpos = s20
+                gep = o[t]
+                gsl = gep - gpos * stop_atr * a[t]
+                if (not last_win) or (s55 == s20):
+                    side[t] = float(s20)
+                    stop[t] = gsl
+    return rqe.RawSignals(side, np.full(n, np.nan), stop, 0.0, exit_s, max_bars=0)
+
+
+def _gen_qullamaggie_sig(df: pd.DataFrame, spec: rqe.InstrumentSpec, tf: str, htf: Dict,
+                         stop_atr: float = 1.8) -> rqe.RawSignals:
+    c = df["Close"]
+    a20 = atr(df, 20)
+    a14 = atr(df, 14).shift(1).to_numpy(float)
+    imp_l = (c.shift(10) - c.shift(70)) > 4.0 * a20.shift(10)
+    imp_s = (c.shift(70) - c.shift(10)) > 4.0 * a20.shift(10)
+    r10 = df["High"].rolling(10).max() - df["Low"].rolling(10).min()
+    r20p = (df["High"].rolling(20).max() - df["Low"].rolling(20).min()).shift(10)
+    tight = r10 < 0.75 * r20p
+    side_t = np.where(
+        imp_l & tight & (c > df["High"].rolling(10).max().shift(1)), 1.0,
+        np.where(imp_s & tight & (c < df["Low"].rolling(10).min().shift(1)), -1.0, 0.0),
+    )
+    sma10 = c.rolling(10).mean()
+    exit_t = np.where(c < sma10, -1.0, np.where(c > sma10, 1.0, 0.0))
+    side = np.r_[0.0, side_t[:-1]]
+    exit_s = np.r_[0.0, exit_t[:-1]]
+    stop = np.where(side != 0.0, df["Open"].to_numpy(float) - side * stop_atr * a14, np.nan)
+    return rqe.RawSignals(side, np.full(len(df), np.nan), stop, 0.0, exit_s, max_bars=0)
+
+
 def evaluate_leg(df: pd.DataFrame, spec: rqe.InstrumentSpec, strategy: str, risk_pct: float,
                  account_size: float = ACCOUNT_SIZE, tf: str = "D1") -> Dict[str, Any]:
     """Evaluate latest completed bar signal, position state, sizing, and inactivity gap."""
     w2_map = {n: (fn, kw) for n, fn, kw in w2.WAVE2_STRATS}
     w2_map["TURTLE_55_20"] = (_gen_turtle_sig, dict(n_in=55, n_out=20, stop_atr=2.5))
+    w2_map["TURTLE_S1_FILT"] = (_gen_turtle_s1_filt_sig, dict(stop_atr=2.0))
+    w2_map["QULLAMAGGIE"] = (_gen_qullamaggie_sig, dict(stop_atr=1.8))
     fn, kw = w2_map[strategy]
     sig = fn(df, spec, tf, {tf: df}, **kw)
 
@@ -183,6 +258,20 @@ def evaluate_leg(df: pd.DataFrame, spec: rqe.InstrumentSpec, strategy: str, risk
         lo20 = float(df["Close"].rolling(20).min().shift(1).iloc[-1])
         extra = f"55[{lo55:.1f}..{hi55:.1f}] 20ex[{lo20:.1f}..{hi20:.1f}]"
         stop_dist = 2.5 * atr14
+    elif strategy == "TURTLE_S1_FILT":
+        hi20 = float(df["Close"].rolling(20).max().shift(1).iloc[-1])
+        lo20 = float(df["Close"].rolling(20).min().shift(1).iloc[-1])
+        hi10 = float(df["Close"].rolling(10).max().shift(1).iloc[-1])
+        lo10 = float(df["Close"].rolling(10).min().shift(1).iloc[-1])
+        extra = f"20[{lo20:.1f}..{hi20:.1f}] 10ex[{lo10:.1f}..{hi10:.1f}]"
+        stop_dist = 2.0 * atr14
+    elif strategy == "QULLAMAGGIE":
+        r10 = float((df["High"].rolling(10).max() - df["Low"].rolling(10).min()).iloc[-1])
+        r20p = float((df["High"].rolling(20).max() - df["Low"].rolling(20).min()).shift(10).iloc[-1])
+        sma10 = float(df["Close"].rolling(10).mean().iloc[-1])
+        tight_ratio = (r10 / r20p) if r20p > 0 else 9.9
+        extra = f"flag={tight_ratio:.2f}x(<0.75) sma10={sma10:.1f}"
+        stop_dist = 1.8 * atr14
     elif strategy.startswith("CARVER_BREAKOUT"):
         lb = kw["lookback"]
         rmax = df["Close"].rolling(lb).max()
