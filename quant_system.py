@@ -333,46 +333,145 @@ def simulate_shared_portfolio(
         ts_map = {ts: i for i, ts in enumerate(df.index)}
         prep.append((f"{cfg.symbol}:{cfg.tf}:{cfg.strategy}", cfg, spec, sig, bo, bh, bl, bc, sp, ts_map))
 
+    # Precompute per-symbol finest-granularity OHLC+spread aligned onto all_dates (forward-filled)
+    # Fixes Bug #1: D1 open legs must remain marked-to-market on intraday H4 bars.
+    sym_best: Dict[str, Tuple[float, dict]] = {}
+    for leg_id, cfg, spec, sig, bo, bh, bl, bc, sp, ts_map in prep:
+        df_idx = next(df.index for c, df, *_ in leg_inputs if f"{c.symbol}:{c.tf}:{c.strategy}" == leg_id)
+        if len(df_idx) > 1:
+            med_sec = float(df_idx.to_series().diff().dropna().dt.total_seconds().median())
+        else:
+            med_sec = float("inf")
+        if cfg.symbol not in sym_best or med_sec < sym_best[cfg.symbol][0]:
+            sym_best[cfg.symbol] = (
+                med_sec,
+                {"bo": bo, "bh": bh, "bl": bl, "bc": bc, "sp": sp, "ts_map": ts_map},
+            )
+
+    sym_px: Dict[str, Dict[str, np.ndarray]] = {}
+    n_dates = len(all_dates)
+    for sym, (_, info) in sym_best.items():
+        s_o = np.full(n_dates, np.nan)
+        s_h = np.full(n_dates, np.nan)
+        s_l = np.full(n_dates, np.nan)
+        s_c = np.full(n_dates, np.nan)
+        s_sp = np.full(n_dates, np.nan)
+        last_c = np.nan
+        last_sp = np.nan
+        ts_map = info["ts_map"]
+        for t, d in enumerate(all_dates):
+            i = ts_map.get(d)
+            if i is not None:
+                s_o[t] = info["bo"][i]
+                s_h[t] = info["bh"][i]
+                s_l[t] = info["bl"][i]
+                s_c[t] = info["bc"][i]
+                s_sp[t] = info["sp"][i]
+                last_c = s_c[t]
+                last_sp = s_sp[t]
+            elif np.isfinite(last_c):
+                s_o[t] = s_h[t] = s_l[t] = s_c[t] = last_c
+                s_sp[t] = last_sp
+        sym_px[sym] = {"o": s_o, "h": s_h, "l": s_l, "c": s_c, "sp": s_sp}
+
+    def _round_floor(base: float) -> float:
+        return math.ceil(base * (1.0 - rules.daily_pct / 100.0) * 100.0 - 1e-8) / 100.0
+
     balance = rules.size
     peak_eq = rules.size
     max_dd_usd = 0.0
+    max_intrabar_dd_usd = 0.0
     overall_floor = rules.size * (1.0 - rules.total_pct / 100.0)
-    daily_floor = rules.size * (1.0 - rules.daily_pct / 100.0)
+    daily_floor = _round_floor(rules.size)
+    day_open_baseline = rules.size
+    current_day_key = None
+    day_min_eq = rules.size
+    day_floor_breached = False
+    daily_records: List[dict] = []
+
     open_positions: Dict[str, OpenPos] = {}
     trades: List[dict] = []
     equity_curve: List[Tuple[str, float, float]] = []  # (date, equity, dd_pct)
     counts = {"entries": 0, "skipped_margin": 0, "skipped_open_risk": 0, "skipped_size": 0, "skipped_busy": 0}
     outcome = "open"
-    day_bar = 0
+    last_t = 0
     slip_mult = 0.5 * scenario.slippage_ticks_rt
+    prep_by_id = {x[0]: x for x in prep}
 
-    for d in all_dates:
-        day_bar += 1
-        # Mark-to-market open equity at start-of-day Open for FundingPips daily floor
+    for t, d in enumerate(all_dates):
+        last_t = t
+        # Accrue overnight swap once per FundingPips server day boundary.
+        # Note: MT5 parquet timestamps are already broker server time labeled UTC (00:00 = server midnight).
+        day_key = d.normalize().date()
+        for pos in open_positions.values():
+            if day_key > pos.last_swap_date.normalize().date():
+                _, _, spec, *_ = prep_by_id[pos.leg_id]
+                pos.swap_acc += (
+                    rqe.compute_overnight_swap_usd(
+                        spec, pos.side, pos.last_swap_date, d, pos.fill_adj, pos.point_usd, scenario
+                    )
+                    * pos.lots
+                )
+                pos.last_swap_date = d
+
+        # Mark-to-market ALL open positions at finest available price series
         open_mtm = 0.0
         for pos in open_positions.values():
-            p_item = next(x for x in prep if x[0] == pos.leg_id)
-            _, _, spec, _, bo, _, _, _, sp, ts_map = p_item
-            idx = ts_map.get(d)
-            if idx is not None:
-                if d > pos.last_swap_date:
-                    pos.swap_acc += rqe.compute_overnight_swap_usd(spec, pos.side, pos.last_swap_date, d, pos.fill_adj, pos.point_usd, scenario) * pos.lots
-                    pos.last_swap_date = d
-                mark_px = bo[idx] if pos.side > 0 else (bo[idx] + sp[idx])
+            spx = sym_px[pos.symbol]
+            px = spx["o"][t]
+            if np.isfinite(px):
+                mark_px = px if pos.side > 0 else (px + spx["sp"][t])
                 open_mtm += (mark_px - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
-        anchor = max(balance, balance + open_mtm)
-        daily_floor = math.ceil(anchor * (1.0 - rules.daily_pct / 100.0) * 100.0 - 1e-8) / 100.0
+
+        # Fixes Bug #2: snapshot day_open_baseline & daily_floor ONCE per server day; ratchet UP only.
+        if day_key != current_day_key:
+            if current_day_key is not None:
+                drop_pct = 100.0 * max(0.0, day_open_baseline - day_min_eq) / day_open_baseline if day_open_baseline > 0 else 0.0
+                daily_records[-1]["day_min_eq"] = round(float(day_min_eq), 2)
+                daily_records[-1]["day_drop_pct"] = round(float(drop_pct), 3)
+                daily_records[-1]["floor_breached"] = bool(day_floor_breached)
+            current_day_key = day_key
+            day_open_baseline = max(balance, balance + open_mtm)
+            daily_floor = _round_floor(day_open_baseline)
+            day_min_eq = balance + open_mtm
+            day_floor_breached = bool(day_min_eq <= daily_floor)
+            daily_records.append({
+                "date": str(day_key),
+                "open_eq": round(float(balance + open_mtm), 2),
+                "day_open_baseline": round(float(day_open_baseline), 2),
+                "daily_floor": round(float(daily_floor), 2),
+                "day_min_eq": round(float(day_min_eq), 2),
+                "day_drop_pct": 0.0,
+                "floor_breached": bool(day_floor_breached),
+            })
+        else:
+            daily_floor = max(daily_floor, _round_floor(balance))
+            daily_records[-1]["daily_floor"] = round(daily_floor, 2)
 
         # 1. Process exits & intrabar stops for open positions
         to_close: List[Tuple[str, float, str, float]] = []
         worst_open_pnl = 0.0
         for leg_id, pos in list(open_positions.items()):
-            p_item = next(x for x in prep if x[0] == leg_id)
-            _, _, spec, sig, bo, bh, bl, bc, sp, ts_map = p_item
+            _, _, spec, sig, bo, bh, bl, bc, sp, ts_map = prep_by_id[leg_id]
             idx = ts_map.get(d)
-            if idx is None:
-                continue
             slip_half = slip_mult * spec.tick_size
+            if idx is None:
+                # Off-bar for this leg (e.g., D1 leg on H4 bar): mark adverse excursion on finest bar,
+                # capped conservatively at resting hard stop (or gap-through open).
+                spx = sym_px[pos.symbol]
+                so, sh, sl_p, ssp = spx["o"][t], spx["h"][t], spx["l"][t], spx["sp"][t]
+                if not np.isfinite(so):
+                    continue
+                if pos.side > 0:
+                    adv_px = sl_p
+                    stop_hit = adv_px <= pos.stop_px
+                    eff_fill = min(so, pos.stop_px) - slip_half
+                else:
+                    adv_px = sh + ssp
+                    stop_hit = adv_px >= pos.stop_px
+                    eff_fill = max(so + ssp, pos.stop_px) + slip_half
+                worst_open_pnl += ((eff_fill if stop_hit else adv_px) - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
+                continue
             held = idx - pos.entry_bar_idx
             if held > 0:
                 if pos.max_bars > 0 and held >= pos.max_bars:
@@ -389,10 +488,11 @@ def simulate_shared_portfolio(
                 adv_px = bh[idx] + sp[idx]
                 stop_hit = adv_px >= pos.stop_px
                 eff_fill = (max(bo[idx] + sp[idx], pos.stop_px) if held > 0 else pos.stop_px) + slip_half
-            w_pnl = ((eff_fill if stop_hit else adv_px) - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
-            worst_open_pnl += w_pnl
             if stop_hit:
+                # Realized loss is added to balance right below; do NOT double-count inside worst_open_pnl.
                 to_close.append((leg_id, eff_fill, "stop", adv_px))
+            else:
+                worst_open_pnl += (adv_px - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
 
         for leg_id, exit_px, reason, _ in to_close:
             pos = open_positions.pop(leg_id)
@@ -406,6 +506,10 @@ def simulate_shared_portfolio(
                 "swap_usd": round(pos.swap_acc, 2), "net_usd": round(net_usd, 2),
                 "r": round(net_usd / pos.risk_usd, 3) if pos.risk_usd > 0 else 0.0,
             })
+
+        # Ratchet daily_floor up only if realized exits increased balance
+        daily_floor = max(daily_floor, _round_floor(balance))
+        daily_records[-1]["daily_floor"] = round(daily_floor, 2)
 
         # 2. Process new entries using shared margin & open-risk budget
         for leg_id, cfg, spec, sig, bo, bh, bl, bc, sp, ts_map in prep:
@@ -454,23 +558,26 @@ def simulate_shared_portfolio(
             )
             counts["entries"] += 1
 
-        # 3. End-of-day mark-to-market equity & DD tracking
+        # 3. End-of-bar mark-to-market equity & DD tracking (finest per-symbol series, ALL legs visible)
         eod_mtm = 0.0
         for pos in open_positions.values():
-            p_item = next(x for x in prep if x[0] == pos.leg_id)
-            _, _, spec, _, _, _, _, bc, sp, ts_map = p_item
-            idx = ts_map.get(d)
-            if idx is not None:
-                mark_px = bc[idx] if pos.side > 0 else (bc[idx] + sp[idx])
+            spx = sym_px[pos.symbol]
+            px = spx["c"][t]
+            if np.isfinite(px):
+                mark_px = px if pos.side > 0 else (px + spx["sp"][t])
                 eod_mtm += (mark_px - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
         eq = balance + eod_mtm
+        low_eq = min(eq, balance + worst_open_pnl)
         peak_eq = max(peak_eq, eq)
         dd_usd = peak_eq - eq
         max_dd_usd = max(max_dd_usd, dd_usd)
-        equity_curve.append((str(d.date()), round(eq, 2), round(100.0 * dd_usd / rules.size, 2)))
+        max_intrabar_dd_usd = max(max_intrabar_dd_usd, peak_eq - low_eq)
+        day_min_eq = min(day_min_eq, low_eq)
+        if low_eq <= daily_floor:
+            day_floor_breached = True
+        equity_curve.append((str(d.date()), round(float(eq), 2), round(float(100.0 * dd_usd / rules.size), 2)))
 
         if enforce_account_stop:
-            low_eq = min(eq, balance + worst_open_pnl)
             if low_eq <= overall_floor:
                 outcome = "total_dd"; break
             if low_eq <= daily_floor:
@@ -478,13 +585,19 @@ def simulate_shared_portfolio(
             if balance >= rules.size * (1.0 + rules.target_pct / 100.0):
                 outcome = "target"; break
 
-    # Force-close open positions at final bar for clean accounting
-    last_d = all_dates[-1]
+    # Finalize last server day record
+    if daily_records:
+        drop_pct = 100.0 * max(0.0, day_open_baseline - day_min_eq) / day_open_baseline if day_open_baseline > 0 else 0.0
+        daily_records[-1]["day_min_eq"] = round(float(day_min_eq), 2)
+        daily_records[-1]["day_drop_pct"] = round(float(drop_pct), 3)
+        daily_records[-1]["floor_breached"] = bool(day_floor_breached)
+
+    # Force-close open positions at final bar (or stop-out bar) for clean accounting
+    last_d = all_dates[last_t]
     for leg_id, pos in list(open_positions.items()):
-        p_item = next(x for x in prep if x[0] == leg_id)
-        _, _, spec, _, _, _, _, bc, sp, ts_map = p_item
-        idx = ts_map.get(last_d, len(bc) - 1)
-        mark_px = bc[idx] if pos.side > 0 else (bc[idx] + sp[idx])
+        spx = sym_px[pos.symbol]
+        px = spx["c"][last_t]
+        mark_px = px if pos.side > 0 else (px + spx["sp"][last_t])
         net_usd = (mark_px - pos.fill_adj) * pos.side * pos.point_usd * pos.lots - pos.fee_usd - pos.swap_acc
         balance += net_usd
         trades.append({
@@ -495,6 +608,20 @@ def simulate_shared_portfolio(
             "swap_usd": round(pos.swap_acc, 2), "net_usd": round(net_usd, 2),
             "r": round(net_usd / pos.risk_usd, 3) if pos.risk_usd > 0 else 0.0,
         })
+
+    drops = [r["day_drop_pct"] for r in daily_records]
+    breaches = [r["date"] for r in daily_records if r["floor_breached"]]
+    daily_dd_stats = {
+        "days": len(daily_records),
+        "worst_day_drop_pct": round(max(drops) if drops else 0.0, 3),
+        "days_ge_2pct": sum(1 for x in drops if x >= 2.0),
+        "days_ge_3pct": sum(1 for x in drops if x >= 3.0),
+        "days_ge_4pct": sum(1 for x in drops if x >= 4.0),
+        "days_ge_5pct": sum(1 for x in drops if x >= 5.0),
+        "floor_breach_days": len(breaches),
+        "first_breach_date": breaches[0] if breaches else None,
+        "max_intrabar_dd_pct": round(100.0 * max_intrabar_dd_usd / rules.size, 2),
+    }
 
     net = balance - rules.size
     months = max(1.0, (pd.Timestamp(equity_curve[-1][0]) - pd.Timestamp(equity_curve[0][0])).days / 30.44)
@@ -507,6 +634,8 @@ def simulate_shared_portfolio(
         "monthly_pct": round(100.0 * (net / rules.size) / months, 3),
         "max_dd_usd": round(max_dd_usd, 2),
         "max_dd_pct": round(100.0 * max_dd_usd / rules.size, 2),
+        "daily_dd_stats": daily_dd_stats,
+        "daily_equity_curve": daily_records,
         "n_trades": len(trades),
         "counts": counts,
         "trades": trades,
@@ -586,6 +715,8 @@ def cmd_backtest(mode: str, start: str, spread_mult: float, enforce_stop: bool, 
     print(f"  Outcome: {res['outcome'].upper()} | Trades: {res['n_trades']} | Skips: {res['counts']}")
     print(f"  Start: ${res['start_balance']:,.2f} -> End: ${res['end_balance']:,.2f} | Net: ${res['net_usd']:+,.2f} ({res['net_pct']:+.2f}%, {res['monthly_pct']:+.2f}%/mo)")
     print(f"  Mark-to-Market Max DD: ${res['max_dd_usd']:,.2f} ({res['max_dd_pct']:.2f}% vs {rules.total_pct:.0f}% limit)")
+    ds = res["daily_dd_stats"]
+    print(f"  Daily DD (server day): worst {ds['worst_day_drop_pct']:.2f}% | intrabar DD {ds['max_intrabar_dd_pct']:.2f}% | >=2/3/4/5%: {ds['days_ge_2pct']}/{ds['days_ge_3pct']}/{ds['days_ge_4pct']}/{ds['days_ge_5pct']} | floor breaches: {ds['floor_breach_days']}")
     print(f"  Saved -> {out_dir}")
     return out_dir
 

@@ -80,3 +80,89 @@ def test_3champ_rules_are_causal_and_preset_valid():
         assert np.allclose(s1.exit_signal[:95], s2.exit_signal[:95], equal_nan=True)
     assert "prop5k_3champ" in qs.PORTFOLIO_PRESETS
     assert len(qs.PORTFOLIO_PRESETS["prop5k_3champ"][2]) == 4
+
+
+def test_mixed_d1_h4_marks_d1_leg_on_intraday_bars():
+    # Bug #1 regression: D1 long leg entered on day 0 at 1500 must NOT disappear on H4 04:00..20:00 bars!
+    d1_idx = pd.date_range("2025-01-01", periods=4, freq="D", tz="UTC")
+    d1_df = pd.DataFrame(
+        dict(Open=[1500.0]*4, High=[1510.0]*4, Low=[1490.0]*4, Close=[1500.0]*4, Volume=100.0, Spread=0.0),
+        index=d1_idx,
+    )
+    h4_idx = pd.date_range("2025-01-01", periods=24, freq="4h", tz="UTC")
+    h4_c = np.full(24, 1500.0)
+    h4_o = np.full(24, 1500.0)
+    # Day 2 intraday dip at 08:00 UTC to 1420 (well above stop 1350 -> must appear in equity_curve!)
+    h4_o[8] = 1480.0; h4_c[8] = 1420.0
+    h4_l = np.minimum(h4_o, h4_c) - 1.0
+    h4_h = np.maximum(h4_o, h4_c) + 1.0
+    h4_df = pd.DataFrame(
+        dict(Open=h4_o, High=h4_h, Low=h4_l, Close=h4_c, Volume=50.0, Spread=0.0),
+        index=h4_idx,
+    )
+    spec = rqe.InstrumentSpec(
+        "ETHUSD", "crypto", 0.01, 0.01, 1.0, 0.01, 0.01, 500.0, 100.0, point_usd=1.0,
+        base_ccy="ETH", quote_ccy="USD", crypto_fee_bps_rt=0.0,
+        swap_long=0.0, swap_short=0.0, swap_mode="disabled", triple_swap_weekday=None,
+    )
+    d1_side = np.zeros(4); d1_side[0] = 1.0
+    d1_stop = np.full(4, np.nan); d1_stop[0] = 1350.0
+    d1_sig = rqe.RawSignals(d1_side, np.full(4, np.nan), d1_stop, 0.0, np.zeros(4), max_bars=10)
+    h4_sig = rqe.RawSignals(np.zeros(24), np.full(24, np.nan), np.full(24, np.nan), 0.0, np.zeros(24), max_bars=10)
+    rules = rqe.AccountRules(
+        size=5000.0, daily_pct=5.0, total_pct=10.0, target_pct=9999.0,
+        risk_pct=1.0, reduced_pct=1.0, use_reduced_risk=False,
+        reserve_pct=0.0, margin_fraction=0.50, use_carver_cap=False,
+        use_daily_room_cap=False, sizing_mode="risk_capped_scale",
+        inactivity_days=30, min_trading_days=1,
+    )
+    sc = rqe.CostScenario("zero", 0.0, 0.0, 0.0, 0.0, False)
+    res = qs.simulate_shared_portfolio(
+        [
+            (qs.LegConfig("ETHUSD", "TURTLE_55_20", 1.0, tf="D1"), d1_df, spec, d1_sig),
+            (qs.LegConfig("ETHUSD", "TURTLE_55_20", 0.0, tf="H4"), h4_df, spec, h4_sig),
+        ],
+        rules, sc, max_open_risk_pct=2.0,
+    )
+    # Bar 8 (2025-01-02 08:00) must reflect the unrealized loss on the D1 leg (~ -80 * lots)
+    eq_bar8 = res["equity_curve"][8][1]
+    assert eq_bar8 < 4980.0
+    assert res["max_dd_pct"] > 0.4
+
+
+def test_daily_floor_stays_anchored_and_no_stop_double_count():
+    # Bug #2 regression: realized intraday loss on H4 must NOT drag daily_floor downward!
+    # Also verifies a single 3% stop-out is NOT double-counted as 6% (no false daily_dd breach).
+    idx = pd.date_range("2025-01-01", periods=12, freq="4h", tz="UTC")
+    o = np.full(12, 1500.0)
+    h = np.full(12, 1505.0)
+    l = np.full(12, 1495.0)
+    c = np.full(12, 1500.0)
+    # Bar 2 (day 1, 08:00): hit stop at 1350 -> loss ~$150 (3% on $5k)
+    l[2] = 1340.0
+    spec = rqe.InstrumentSpec(
+        "ETHUSD", "crypto", 0.01, 0.01, 1.0, 0.01, 0.01, 500.0, 100.0, point_usd=1.0,
+        base_ccy="ETH", quote_ccy="USD", crypto_fee_bps_rt=0.0,
+        swap_long=0.0, swap_short=0.0, swap_mode="disabled", triple_swap_weekday=None,
+    )
+    side = np.zeros(12); side[1] = 1.0
+    stop = np.full(12, np.nan); stop[1] = 1350.0
+    sig = rqe.RawSignals(side, np.full(12, np.nan), stop, 0.0, np.zeros(12), max_bars=10)
+    rules = rqe.AccountRules(
+        size=5000.0, daily_pct=5.0, total_pct=10.0, target_pct=9999.0,
+        risk_pct=3.0, reduced_pct=3.0, use_reduced_risk=False,
+        reserve_pct=0.0, margin_fraction=0.50, use_carver_cap=False,
+        use_daily_room_cap=False, sizing_mode="risk_capped_scale",
+        inactivity_days=30, min_trading_days=1,
+    )
+    sc = rqe.CostScenario("zero", 0.0, 0.0, 0.0, 0.0, False)
+    res = qs.simulate_shared_portfolio(
+        [(qs.LegConfig("ETHUSD", "TURTLE_55_20", 3.0, tf="H4"), pd.DataFrame(dict(Open=o, High=h, Low=l, Close=c, Volume=50.0, Spread=0.0), index=idx), spec, sig)],
+        rules, sc, max_open_risk_pct=5.0, enforce_account_stop=True,
+    )
+    # Must NOT breach 5% daily DD (true loss is ~3%, NOT double-counted 6%!)
+    assert res["outcome"] == "open"
+    day1, day2 = res["daily_equity_curve"][0], res["daily_equity_curve"][1]
+    assert day1["daily_floor"] == pytest.approx(4750.0, abs=0.05)  # stayed anchored at 5000 * 0.95!
+    assert day1["day_drop_pct"] == pytest.approx(3.0, abs=0.1)
+    assert day2["daily_floor"] < 4750.0  # resets cleanly on day 2 from lower day-open balance
