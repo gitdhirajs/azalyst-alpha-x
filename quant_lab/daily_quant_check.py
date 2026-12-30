@@ -369,6 +369,12 @@ def run_daily_check(offline: bool = False, write_log: bool = True) -> Dict[str, 
         if r["stale_bar"]:
             stale_bars.append(f"{r['symbol']}_{r['tf']}({r['last_bar_date']}, {age_days}d old)")
 
+    try:
+        from quant_lab.smt_ifvg_watch import run_smt_ifvg_watch
+        smt_watch = run_smt_ifvg_watch(offline=offline, write_log=write_log)
+    except Exception as exc:
+        smt_watch = [{"pair": "SMT_WATCH", "error": str(exc)}]
+
     report = {
         "checked_utc": now_utc,
         "account_size_usd": ACCOUNT_SIZE,
@@ -382,6 +388,7 @@ def run_daily_check(offline: bool = False, write_log: bool = True) -> Dict[str, 
         "stale_bars": stale_bars,
         "broker_meta": meta_by_sym,
         "legs": leg_reports,
+        "smt_ifvg_watch": smt_watch,
     }
 
     if write_log:
@@ -414,6 +421,27 @@ def print_briefing(report: Dict[str, Any]) -> None:
             f"lot={r['proposed_lots']} risk=${r['est_risk_usd']:.2f} margin=${r['est_margin_usd']:.2f} | "
             f"lastSig={r['days_since_signal']}d ago"
         )
+    if report.get("smt_ifvg_watch"):
+        print("  --- M5 SMT + iFVG Forward Paper-Watch (READ-ONLY, experimental n=12-25) ---")
+        for w in report["smt_ifvg_watch"]:
+            if "error" in w:
+                print(f"  {w['pair']:20s} ERROR: {w['error']}")
+                continue
+            td = w.get("today") or {}
+            status = (
+                f"OPEN_{td['open_paper']['side']}@{td['open_paper']['entry_px']}"
+                if td.get("open_paper")
+                else (
+                    f"CLOSED_{td['closed_today']['side']}({td['closed_today']['r']:+.2f}R,{td['closed_today']['why']})"
+                    if td.get("closed_today")
+                    else "NO_SIGNAL"
+                )
+            )
+            print(
+                f"  {w['pair']:18s} [{w['account_rule']:18s}] bar={w['last_bar']} ({w['data_source']}) | "
+                f"day={td.get('day')} ref[{td.get('ref_low')}..{td.get('ref_high')}] mid50={td.get('mid50')} smt={td.get('smt_state')} | "
+                f"{status} | trail={w['n_trades']}tr {w['sum_r']:+.1f}R ({w['win_pct']:.0f}%)"
+            )
     print(f"Saved -> {STATUS_PATH}")
 
 
